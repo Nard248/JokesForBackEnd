@@ -157,10 +157,11 @@ class ProfileHandlePatchTests(TestCase):
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(r.data['display_name'], '')
 
-    def test_long_display_name_still_truncated_to_50(self):
+    def test_long_display_name_rejected_not_truncated(self):
+        # D-14 / QA-019: silent truncation lost the user's input; it is a 400 now.
         r = self.client.patch(PROFILE_URL, {'display_name': 'x' * 5000}, format='json')
-        self.assertEqual(r.status_code, 200, r.content)
-        self.assertEqual(len(r.data['display_name']), 50)
+        self.assertEqual(r.status_code, 400, r.content)
+        self.assertEqual(r.data['display_name'], ['Display name can be at most 50 characters.'])
 
     def test_clear_handle(self):
         self.user.profile.handle = 'cee'

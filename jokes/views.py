@@ -2420,12 +2420,12 @@ class UserProfileView(APIView):
         request={'application/json': {
             'type': 'object',
             'properties': {
-                'first_name': {'type': 'string'},
-                'last_name': {'type': 'string'},
-                'bio': {'type': 'string'},
-                'display_name': {'type': 'string', 'description': (
-                    'Trimmed, then truncated to 50 characters; "" clears it. '
-                    'A whitespace-only value is rejected (400).'
+                'first_name': {'type': 'string', 'maxLength': 150},
+                'last_name': {'type': 'string', 'maxLength': 150},
+                'bio': {'type': 'string', 'maxLength': 500},
+                'display_name': {'type': 'string', 'maxLength': 50, 'description': (
+                    'Trimmed; "" clears it. Over 50 characters (code points, after '
+                    'trimming) or whitespace-only is rejected (400), never truncated.'
                 )},
                 'handle': {'type': 'string', 'description': (
                     '3-30 chars [a-z0-9_]; "" clears it. Reserved staff/platform '
@@ -2438,6 +2438,9 @@ class UserProfileView(APIView):
             400: {'type': 'object', 'properties': {
                 'handle': {'type': 'array', 'items': {'type': 'string'}},
                 'display_name': {'type': 'array', 'items': {'type': 'string'}},
+                'bio': {'type': 'array', 'items': {'type': 'string'}},
+                'first_name': {'type': 'array', 'items': {'type': 'string'}},
+                'last_name': {'type': 'array', 'items': {'type': 'string'}},
             }},
         },
     )
@@ -2451,12 +2454,28 @@ class UserProfileView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Length limits (D-14), counted in code points and checked before any
+        # field is touched: a 400 names the field and leaves the stored value
+        # unchanged (first/last name over 150 used to 500 at the database).
+        length_errors = {}
+        for key, limit, message in (
+            ('first_name', 150, 'First name can be at most 150 characters.'),
+            ('last_name', 150, 'Last name can be at most 150 characters.'),
+            ('bio', 500, 'Bio can be at most 500 characters.'),
+        ):
+            if key in request.data and len(str(request.data[key] or '')) > limit:
+                length_errors[key] = [message]
+        if 'display_name' in request.data and len(str(request.data['display_name'] or '').strip()) > 50:
+            length_errors['display_name'] = ['Display name can be at most 50 characters.']
+        if length_errors:
+            return Response(length_errors, status=status.HTTP_400_BAD_REQUEST)
+
         if 'first_name' in request.data:
-            user.first_name = request.data['first_name']
+            user.first_name = str(request.data['first_name'] or '')
         if 'last_name' in request.data:
-            user.last_name = request.data['last_name']
+            user.last_name = str(request.data['last_name'] or '')
         if 'bio' in request.data:
-            profile.bio = request.data['bio']
+            profile.bio = str(request.data['bio'] or '')
         if 'display_name' in request.data:
             raw_name = str(request.data['display_name'] or '')
             name = raw_name.strip()
@@ -2467,7 +2486,7 @@ class UserProfileView(APIView):
                     {'display_name': ["Display name can't be blank."]},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
-            profile.display_name = name[:50]
+            profile.display_name = name
         if 'handle' in request.data:
             raw = normalize_handle(request.data['handle'])
             if raw == '':
@@ -3390,7 +3409,7 @@ class DataExportView(APIView):
             'export_meta': {
                 'generated_at': timezone.now(),
                 'format_version': 1,
-                'note': "Full export of your Jokes For data. Other users' personal data is excluded.",
+                'note': "Full export of your JokesFor data. Other users' personal data is excluded.",
             },
             'account': {
                 'id': u.id,
