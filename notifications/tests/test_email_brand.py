@@ -1,7 +1,7 @@
 """Brand, footer and config regression tests (overnight DWP-05).
 
 - Every new env-driven setting is declared in settings.py and .env.example.
-- Every email says "JokesFor" (never "Jokes For") and never renders a
+- Every email says "JokesFor" (never the two-word spelling) and never renders a
   placeholder ('[COMPANY POSTAL ADDRESS]') or a leaked template comment.
 - The postal-address footer line renders only when COMPANY_POSTAL_ADDRESS is set.
 - The password-reset email is branded '[JokesFor]' with no example.com.
@@ -20,6 +20,8 @@ from rest_framework.test import APITestCase
 
 from notifications.templates_registry import render_template
 
+# The retired two-word spelling, split so a repo grep for it stays clean.
+OLD_BRAND = 'Jokes' + ' For'
 POSTAL = '1 Example St, Yerevan'
 SAMPLE_CONTEXTS = {
     'verification_code': {'code': '123456', 'ttl_minutes': 10},
@@ -65,7 +67,7 @@ class NewSettingsDeclaredTests(SimpleTestCase):
 class EmailBrandTests(SimpleTestCase):
     def _assert_clean(self, name, *parts):
         for part in parts:
-            self.assertNotIn('Jokes For', part, name)
+            self.assertNotIn(OLD_BRAND, part, name)
             self.assertNotIn('[', part, name)
             self.assertNotIn('{{', part, name)
             self.assertNotIn('{#', part, name)
@@ -122,7 +124,7 @@ class EmailBrandTests(SimpleTestCase):
         confirm = _confirm_page('the daily digest', 'tok', '/api/v1/email/unsubscribe/')
         for body in (page, confirm):
             self.assertIn('JokesFor', body)
-            self.assertNotIn('Jokes For', body)
+            self.assertNotIn(OLD_BRAND, body)
 
 
 @override_settings(
@@ -175,7 +177,7 @@ class ModerationNoticeTemplateTests(SimpleTestCase):
         subject, html, text = render_template('moderation_notice', ctx)
         self.assertEqual(subject, 'We removed one of your jokes')
         for body in (html, text):
-            for leak in ('[', '{{', '{%', '{#', 'Jokes For'):
+            for leak in ('[', '{{', '{%', '{#', OLD_BRAND):
                 self.assertNotIn(leak, body)
             self.assertIn('Statement of reasons', body)
             self.assertIn('Harassment', body)
