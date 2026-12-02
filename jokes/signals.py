@@ -172,4 +172,17 @@ def notify_submission_rejected(sender, instance, created, **kwargs):
         notify(
             instance.user, 'joke_rejected',
             submission_id=instance.id, rejection_reason=instance.rejection_reason,
+            # Name the entry in the author's own inbox: several rejections
+            # otherwise read identically (SWARM-019). The author's own text.
+            preview=submission_preview(instance),
         )
+
+
+def submission_preview(submission, limit=60):
+    """First words of a submission, for its author's notices: the one-liner
+    text, else the setup, else the first dialogue line ('' for media-only)."""
+    text = (submission.text or '').strip() or (submission.setup or '').strip()
+    if not text and isinstance(submission.lines, list):
+        text = next((str(line).strip() for line in submission.lines if str(line).strip()), '')
+    text = ' '.join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + '…'
