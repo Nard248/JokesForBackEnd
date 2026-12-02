@@ -33,7 +33,7 @@ from django.utils.safestring import mark_safe
 from django.utils.text import Truncator
 from django.views.decorators.http import require_GET
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import (
     action,
@@ -1175,6 +1175,9 @@ class SavedJokeViewSet(
         qs = SavedJoke.objects.filter(
             live_joke_q('joke__'),
             user=self.request.user,
+            # A save outlives the viewer's tier (show_mature switched off, a
+            # tier_2 row saved before the gate): never serialize it back.
+            joke__content_tier__in=allowed_tiers(self.request),
         ).select_related(
             'joke', 'joke__format', 'joke__age_rating', 'joke__language', 'joke__source',
             'joke__origin_country', 'collection'
@@ -1221,6 +1224,75 @@ class SavedJokeViewSet(
         ctx = super().get_serializer_context()
         ctx['paywall_state'] = paywall_state(self.request)
         return ctx
+
+    def get_serializer(self, *args, **kwargs):
+        serializer = super().get_serializer(*args, **kwargs)
+        if self.action == 'create':
+            # Only a joke the viewer may be served can be saved. Anything else
+            # (tier_2 without opt-in, tier_3, held or taken down) fails exactly
+            # like a missing id, so the response does not reveal it exists.
+            serializer.fields['joke'].queryset = Joke.objects.filter(
+                content_tier__in=allowed_tiers(self.request),
+            )
+        return serializer
+
+    @extend_schema(
+        request=SavedJokeCreateSerializer,
+        responses={
+            200: OpenApiResponse(
+                response=OpenApiTypes.OBJECT,
+                description=(
+                    'The joke was already saved without a collection: the existing '
+                    'row is returned as {id, joke, collection: null} and nothing is created.'
+                ),
+            ),
+            201: OpenApiResponse(
+                response=SavedJokeCreateSerializer,
+                description='Saved. The body carries the new row id.',
+            ),
+            400: OpenApiResponse(
+                response=OpenApiTypes.OBJECT,
+                description=(
+                    '{"joke": ["Invalid pk ..."]} for a missing joke or one the viewer '
+                    'may not be served; field errors otherwise.'
+                ),
+            ),
+        },
+    )
+    def create(self, request, *args, **kwargs):
+        """Save a joke. Idempotent for unfiled saves (collection null).
+
+        Postgres treats NULLs as distinct, so ``unique_together`` cannot stop a
+        second unfiled row: a repeat POST returns the existing row with 200.
+        """
+        data = request.data
+        collection = data.get('collection') if hasattr(data, 'get') else None
+        joke_raw = data.get('joke') if hasattr(data, 'get') else None
+        if collection in (None, '') and joke_raw is not None:
+            try:
+                joke_id = int(joke_raw)
+            except (TypeError, ValueError):
+                joke_id = None
+            if joke_id is not None:
+                existing = SavedJoke.objects.filter(
+                    user=request.user,
+                    joke_id=joke_id,
+                    collection__isnull=True,
+                    joke__in=Joke.objects.filter(content_tier__in=allowed_tiers(request)),
+                ).order_by('created_at').first()
+                if existing is not None:
+                    return Response(
+                        {'id': existing.id, 'joke': existing.joke_id, 'collection': None},
+                        status=status.HTTP_200_OK,
+                    )
+
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        body = dict(serializer.data)
+        body['id'] = serializer.instance.id
+        headers = self.get_success_headers(body)
+        return Response(body, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
         """Set the user when saving a joke."""
