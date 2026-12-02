@@ -28,6 +28,14 @@ TEMPLATES = {
         'html': 'notifications/email/creator_milestone.html',
         'text': 'notifications/email/creator_milestone.txt',
     },
+    # DSA statement of reasons for a takedown (D-21). Context: excerpt (<=80
+    # chars), reason (human label), appeal_deadline (date/datetime),
+    # appeal_url (FRONTEND_URL + '/notifications'), support_email.
+    'moderation_notice': {
+        'subject': 'We removed one of your jokes',
+        'html': 'notifications/email/moderation_notice.html',
+        'text': 'notifications/email/moderation_notice.txt',
+    },
 }
 
 

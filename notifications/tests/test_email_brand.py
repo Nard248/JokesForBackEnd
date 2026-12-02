@@ -5,7 +5,9 @@
   placeholder ('[COMPANY POSTAL ADDRESS]') or a leaked template comment.
 - The postal-address footer line renders only when COMPANY_POSTAL_ADDRESS is set.
 - The password-reset email is branded '[JokesFor]' with no example.com.
+- The moderation_notice (takedown) email is registered and renders cleanly.
 """
+import datetime
 from pathlib import Path
 
 from allauth.account.models import EmailAddress
@@ -30,6 +32,13 @@ SAMPLE_CONTEXTS = {
         'new_reaction_count': 5,
         'profile_url': 'https://jokesforfront.web.app/creators/1',
         'unsubscribe_url': 'https://api.example.test/u?t=x',
+    },
+    'moderation_notice': {
+        'excerpt': "My boss told me to have a good day, so I went home. It's fine.",
+        'reason': 'Harassment',
+        'appeal_deadline': datetime.date(2026, 12, 17),
+        'appeal_url': 'https://jokesforfront.web.app/notifications',
+        'support_email': 'support@jokesfor.net',
     },
 }
 
@@ -149,3 +158,40 @@ class PasswordResetEmailBrandTests(APITestCase):
         self.assertIn('Hi from JokesFor!', msg.body)
         self.assertIn('The JokesFor team', msg.body)
         self.assertIn('https://jokesforfront.web.app/reset-password?uid=', msg.body)
+
+
+class ModerationNoticeTemplateTests(SimpleTestCase):
+    def test_registry_has_moderation_notice(self):
+        from notifications.templates_registry import TEMPLATES
+
+        self.assertIn('moderation_notice', TEMPLATES)
+        self.assertEqual(
+            TEMPLATES['moderation_notice']['subject'], 'We removed one of your jokes',
+        )
+
+    @override_settings(COMPANY_POSTAL_ADDRESS='')
+    def test_renders_statement_of_reasons_and_appeal_route(self):
+        ctx = SAMPLE_CONTEXTS['moderation_notice']
+        subject, html, text = render_template('moderation_notice', ctx)
+        self.assertEqual(subject, 'We removed one of your jokes')
+        for body in (html, text):
+            for leak in ('[', '{{', '{%', '{#', 'Jokes For'):
+                self.assertNotIn(leak, body)
+            self.assertIn('Statement of reasons', body)
+            self.assertIn('Harassment', body)
+            self.assertIn('17 December 2026', body)
+            self.assertIn('14 days', body)
+            self.assertIn('https://jokesforfront.web.app/notifications', body)
+            self.assertIn('support@jokesfor.net', body)
+        # The plain-text part is not HTML-escaped; the HTML part is.
+        self.assertIn("It's fine.", text)
+        self.assertIn('It&#x27;s fine.', html)
+
+    def test_string_deadline_and_missing_support_email_still_render(self):
+        ctx = dict(SAMPLE_CONTEXTS['moderation_notice'])
+        ctx['appeal_deadline'] = '2026-12-17T00:00:00+00:00'
+        ctx.pop('support_email')
+        _subject, html, text = render_template('moderation_notice', ctx)
+        for body in (html, text):
+            self.assertIn('2026-12-17', body)
+            self.assertIn('support@jokesfor.net', body)
