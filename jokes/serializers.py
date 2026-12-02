@@ -936,6 +936,14 @@ class JokeSubmissionListSerializer(serializers.ModelSerializer):
     last_edited_at = serializers.DateTimeField(source='updated_at', read_only=True)
     likes = serializers.SerializerMethodField()
     media = serializers.SerializerMethodField()
+    # Takedown status of the published joke (additive, read-only). A takedown
+    # flips Joke.is_removed but leaves the submission at status='published',
+    # so without these the Studio told the author a removed joke was live.
+    published_joke_id = serializers.IntegerField(read_only=True, allow_null=True)
+    is_removed = serializers.SerializerMethodField()
+    removed_at = serializers.SerializerMethodField()
+    removal_reason = serializers.SerializerMethodField()
+    appeal_deadline = serializers.SerializerMethodField()
 
     class Meta:
         model = JokeSubmission
@@ -947,6 +955,8 @@ class JokeSubmissionListSerializer(serializers.ModelSerializer):
             'themes',      # alias of context_tags
             'last_edited_at',
             'created_at', 'likes', 'rejection_reason', 'media',
+            'published_joke_id', 'is_removed', 'removed_at', 'removal_reason',
+            'appeal_deadline',
         ]
 
     def get_tones(self, obj) -> list[str]:
@@ -968,6 +978,48 @@ class JokeSubmissionListSerializer(serializers.ModelSerializer):
         if obj.published_joke:
             return obj.published_joke.ratings.filter(rating=1).count()
         return None
+
+    def _removed_joke(self, obj):
+        joke = obj.published_joke if obj.published_joke_id else None
+        return joke if joke is not None and joke.is_removed else None
+
+    def get_is_removed(self, obj) -> bool:
+        return self._removed_joke(obj) is not None
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_removed_at(self, obj):
+        joke = self._removed_joke(obj)
+        if joke is None or joke.removed_at is None:
+            return None
+        return serializers.DateTimeField().to_representation(joke.removed_at)
+
+    def get_removal_reason(self, obj) -> str | None:
+        # The statement-of-reasons slug the author already received in the
+        # takedown notice (inbox `joke_removed` data.reason). Never moderator
+        # notes or the reporters' free-text descriptions.
+        joke = self._removed_joke(obj)
+        if joke is None:
+            return None
+        from inbox.models import Notification
+        data = (
+            Notification.objects.filter(
+                recipient_id=obj.user_id, verb='joke_removed', joke_id=joke.pk,
+            )
+            .order_by('-created_at')
+            .values_list('data', flat=True)
+            .first()
+        )
+        reason = (data or {}).get('reason') if isinstance(data, dict) else None
+        return reason if isinstance(reason, str) and reason else None
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_appeal_deadline(self, obj):
+        # Same window AppealCreateSerializer enforces. A removal with no
+        # removed_at (not made through the takedown action) is not appealable.
+        joke = self._removed_joke(obj)
+        if joke is None or joke.removed_at is None:
+            return None
+        return serializers.DateTimeField().to_representation(joke.removed_at + APPEAL_WINDOW)
 
     def get_media(self, obj) -> list[dict]:
         # A published-then-taken-down joke keeps its JokeSubmissionMedia links,
