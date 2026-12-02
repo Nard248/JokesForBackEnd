@@ -4,11 +4,17 @@
 - Every email says "JokesFor" (never "Jokes For") and never renders a
   placeholder ('[COMPANY POSTAL ADDRESS]') or a leaked template comment.
 - The postal-address footer line renders only when COMPANY_POSTAL_ADDRESS is set.
+- The password-reset email is branded '[JokesFor]' with no example.com.
 """
 from pathlib import Path
 
+from allauth.account.models import EmailAddress
 from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.contrib.sites.models import Site
+from django.core import mail
 from django.test import SimpleTestCase, override_settings
+from rest_framework.test import APITestCase
 
 from notifications.templates_registry import render_template
 
@@ -108,3 +114,38 @@ class EmailBrandTests(SimpleTestCase):
         for body in (page, confirm):
             self.assertIn('JokesFor', body)
             self.assertNotIn('Jokes For', body)
+
+
+@override_settings(
+    EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+    FRONTEND_URL='https://jokesforfront.web.app',
+)
+class PasswordResetEmailBrandTests(APITestCase):
+    def setUp(self):
+        # The default Site row a fresh database gets: the reset email used to
+        # read "[example.com] Password Reset Email" from it.
+        Site.objects.update_or_create(
+            id=1, defaults={'domain': 'example.com', 'name': 'example.com'},
+        )
+        user = get_user_model().objects.create_user(
+            username='brand-reset', email='brand-reset@example.org', password='pw',
+        )
+        EmailAddress.objects.create(
+            user=user, email=user.email, primary=True, verified=True,
+        )
+
+    def test_reset_email_is_branded_with_no_site_name_or_username(self):
+        resp = self.client.post(
+            '/api/v1/auth/password/reset/',
+            {'email': 'brand-reset@example.org'}, format='json',
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(len(mail.outbox), 1)
+        msg = mail.outbox[0]
+        self.assertEqual(msg.subject, '[JokesFor] Password Reset Email')
+        self.assertNotIn('example.com', msg.body)
+        self.assertNotIn('brand-reset', msg.body)
+        self.assertNotIn('username', msg.body)
+        self.assertIn('Hi from JokesFor!', msg.body)
+        self.assertIn('The JokesFor team', msg.body)
+        self.assertIn('https://jokesforfront.web.app/reset-password?uid=', msg.body)

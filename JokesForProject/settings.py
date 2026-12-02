@@ -567,6 +567,10 @@ ACCOUNT_LOGIN_METHODS = {'email'}  # Use email for login
 ACCOUNT_SIGNUP_FIELDS = ['email*', 'password1*', 'password2*']  # Email required, no username
 ACCOUNT_EMAIL_VERIFICATION = 'none'  # Disable for development, 'mandatory' for production
 ACCOUNT_UNIQUE_EMAIL = True
+# allauth emails (password reset) are prefixed with this instead of
+# "[<Site.name>] ", so a stale Site row can never brand them "example.com".
+# The bodies come from templates/account/email/ (no current_site either).
+ACCOUNT_EMAIL_SUBJECT_PREFIX = '[JokesFor] '
 
 # COPPA age gate for the Google OAuth signup path. The adapter's
 # pre_social_login enforces DOB / under-13 on NEW users before any row commits,
