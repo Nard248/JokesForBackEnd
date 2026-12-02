@@ -16,6 +16,7 @@ from rest_framework.exceptions import NotFound
 
 from jokes.submission_rules import FORMAT_RULES, validate_per_format
 
+from .identity import public_display_name, public_handle
 from .managers import live_joke_q
 from .models import (
     AgeRating,
@@ -228,6 +229,17 @@ TEXT_ONLY_FORMATS = frozenset(
 )
 
 
+class JokeCreatorSerializer(serializers.Serializer):
+    """Public identity of a joke's attributed creator (schema only).
+
+    Built from ``jokes/identity.py`` so it can never carry an email address.
+    """
+
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    username = serializers.CharField()
+
+
 class JokeSerializer(serializers.ModelSerializer):
     """
     Full joke serializer with nested related models.
@@ -268,6 +280,11 @@ class JokeSerializer(serializers.ModelSerializer):
     # Always-present preview. See get_teaser.
     teaser = serializers.SerializerMethodField()
 
+    # Attributed creator's public identity; null for curated/legacy jokes.
+    # Lets a reader block the author of a joke (App Review 1.2). Not payoff,
+    # so the paywall strip in to_representation leaves it alone.
+    creator = serializers.SerializerMethodField()
+
     # The paywall nulls all three of these in `to_representation` whenever a
     # joke's payoff is withheld. Without these declarations the schema inherits
     # the model's non-nullable types and advertises a contract the API breaks on
@@ -300,6 +317,7 @@ class JokeSerializer(serializers.ModelSerializer):
             'culture_tags', 'countries', 'origin_country', 'cultural_note', 'editorial_status',
             'share_image_url',
             'is_locked',
+            'creator',
             'created_at',
             'updated_at',
         ]
@@ -370,6 +388,19 @@ class JokeSerializer(serializers.ModelSerializer):
             }
             for l in links
         ]
+
+    @extend_schema_field(JokeCreatorSerializer(allow_null=True))
+    def get_creator(self, obj):
+        """``{id, name, username}`` from the public identity helpers (chosen
+        display name / @handle, else opaque ``user_<pk>``) -- never email."""
+        if obj.creator_id is None:
+            return None
+        user = obj.creator
+        return {
+            'id': user.pk,
+            'name': public_display_name(user),
+            'username': public_handle(user),
+        }
 
     @extend_schema_field(serializers.CharField(allow_blank=True))
     def get_teaser(self, obj):

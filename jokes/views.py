@@ -177,7 +177,7 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
         qs = Joke.objects.filter(
             content_tier__in=allowed_tiers(self.request)
         ).select_related(
-            'format', 'age_rating', 'language', 'source', 'origin_country'
+            'format', 'age_rating', 'language', 'source', 'origin_country', 'creator', 'creator__profile'
         ).prefetch_related('tones', 'context_tags', 'culture_tags', 'countries', 'media__asset')
         # Moderation: hide removed jokes (global) + blocked users' jokes (per-viewer).
         return visible_jokes(qs, self.request)
@@ -386,7 +386,7 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
         # language/source FKs; tones/context_tags/culture_tags/media__asset
         # M2M) each re-hit the DB once per joke on the page.
         queryset = queryset.select_related(
-            'format', 'age_rating', 'language', 'source', 'origin_country'
+            'format', 'age_rating', 'language', 'source', 'origin_country', 'creator', 'creator__profile'
         ).prefetch_related('tones', 'context_tags', 'culture_tags', 'countries', 'media__asset')
 
         # Paginate results
