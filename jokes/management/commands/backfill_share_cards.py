@@ -8,6 +8,11 @@ triggered, no worker; run manually or as a one-off ops task.
 Dry-run by default: prints what it WOULD do. Pass --apply to write.
 Idempotent and safe to re-run. Never touches removed jokes (the share-cards
 wave forbids generating a card for is_removed=True — mirrored here).
+
+Only tier_1 (universal) jokes get a card: cards are public PNGs that render
+the joke text, so a tier_2/tier_3 card would put mature text outside the age
+gate (D-23). Non-tier_1 card-less jokes are counted as skipped. Existing
+non-tier_1 cards are NOT deleted here; clearing them is an owner runbook step.
 """
 from django.core.management.base import BaseCommand
 
@@ -35,15 +40,22 @@ class Command(BaseCommand):
         apply = options['apply']
         # Joke.objects excludes removed jokes globally — exactly the set we may
         # regenerate. A blank share_image FieldFile is falsy.
-        qs = Joke.objects.filter(share_image='').order_by('pk')
+        cardless = Joke.objects.filter(share_image='')
         if options['only_media']:
-            qs = qs.filter(format__slug__in=('image', 'video', 'audio'))
+            cardless = cardless.filter(format__slug__in=('image', 'video', 'audio'))
+        skipped = cardless.exclude(content_tier='tier_1').count()
+        qs = cardless.filter(content_tier='tier_1').order_by('pk')
         if options['limit']:
             qs = qs[:options['limit']]
 
         total = qs.count() if not options['limit'] else len(qs)
         self.stdout.write(f'{total} live joke(s) missing a share card.')
+        self.stdout.write(
+            f'Skipped {skipped} non-tier_1 joke(s): share cards are tier_1 only.'
+        )
         if not apply:
+            for joke in qs:
+                self.stdout.write(f'  would regenerate joke {joke.pk} ({joke.content_tier})')
             self.stdout.write(self.style.WARNING('Dry run — pass --apply to regenerate.'))
             return
 
