@@ -4,6 +4,7 @@
   the Studio list, the joke feed and saved jokes; the default stays 10.
 - UXR-003 (API support): ``/saved-jokes/?joke=<id>``.
 - UXR-016 / COPY-017: the daily archive never shows a future date.
+- SWARM-018: Top jokesters honours blocks in both directions.
 """
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ from jokes.models import (
     JokeSubmission,
     Language,
     SavedJoke,
+    UserBlock,
 )
 
 User = get_user_model()
@@ -29,6 +31,7 @@ JOKES_URL = '/api/v1/jokes/'
 SAVED_URL = '/api/v1/saved-jokes/'
 HISTORY_URL = '/api/v1/daily-jokes/history/'
 TOMORROW_URL = '/api/v1/daily-jokes/tomorrow/'
+TOP_JOKESTERS_URL = '/api/v1/users/top-jokesters/'
 
 
 def _joke(text, **kw):
@@ -176,3 +179,49 @@ class DailyHistoryFutureDateTests(APITestCase):
         self.assertIn(today.isoformat(), dates)
         self.assertNotIn(tomorrow.date.isoformat(), dates)
         self.assertTrue(all(d <= today.isoformat() for d in dates), dates)
+
+
+class TopJokestersBlockTests(APITestCase):
+    """SWARM-018: a blocked creator stays off the viewer's leaderboard, both ways."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.blocker = User.objects.create_user(
+            username='blocker@example.com', email='blocker@example.com', password='pw12345!',
+        )
+        cls.blocked = User.objects.create_user(
+            username='blocked@example.com', email='blocked@example.com', password='pw12345!',
+        )
+        cls.bystander = User.objects.create_user(
+            username='bystander@example.com', email='bystander@example.com', password='pw12345!',
+        )
+        for user in (cls.blocker, cls.blocked, cls.bystander):
+            _submission(user, status='published', text=f'Published by {user.pk}')
+        UserBlock.objects.create(blocker=cls.blocker, blocked=cls.blocked)
+
+    def _ids(self, viewer=None):
+        if viewer is not None:
+            self.client.force_authenticate(viewer)
+        resp = self.client.get(TOP_JOKESTERS_URL, {'limit': 100})
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return {row['id'] for row in resp.json()['results']}
+
+    def test_blocker_does_not_see_the_blocked_creator(self):
+        ids = self._ids(self.blocker)
+        self.assertNotIn(self.blocked.pk, ids)
+        self.assertIn(self.bystander.pk, ids)
+
+    def test_blocked_user_does_not_see_the_blocker(self):
+        ids = self._ids(self.blocked)
+        self.assertNotIn(self.blocker.pk, ids)
+        self.assertIn(self.bystander.pk, ids)
+
+    def test_anonymous_and_uninvolved_viewers_see_everyone(self):
+        expected = {self.blocker.pk, self.blocked.pk, self.bystander.pk}
+        self.assertTrue(expected <= self._ids())
+        self.assertTrue(expected <= self._ids(self.bystander))
+
+    def test_ranks_stay_contiguous_after_filtering(self):
+        self.client.force_authenticate(self.blocker)
+        rows = self.client.get(TOP_JOKESTERS_URL, {'limit': 100}).json()['results']
+        self.assertEqual([r['rank'] for r in rows], list(range(1, len(rows) + 1)))

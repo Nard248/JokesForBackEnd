@@ -2838,6 +2838,11 @@ class TopJokestersView(APIView):
         limit = int(request.query_params.get('limit', 5))
 
         qs = User.objects.filter(joke_submissions__status='published').select_related('profile')
+        # A viewer never sees creators on either side of a block with them
+        # (same rule as the feed). Empty set for anonymous viewers.
+        hidden = hidden_user_ids(request.user)
+        if hidden:
+            qs = qs.exclude(pk__in=hidden)
 
         if period != 'all_time':
             from datetime import timedelta
