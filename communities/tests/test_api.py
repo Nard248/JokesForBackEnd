@@ -345,6 +345,8 @@ class ViewerTests(CommunityFixture):
         self.assertEqual(self.client.get('/api/v1/communities/office-life/').status_code, 404)
 
 
+# Exercises multilingual serving: run with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class DetailTests(CommunityFixture):
     def test_detail_lists_visible_trending_jokes_and_respects_tiers(self):
         mature = self.joke('mature space', self.space, tier='tier_2')

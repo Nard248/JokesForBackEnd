@@ -7,7 +7,7 @@ from pathlib import Path
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 
 
 def corpus_fixture(root, *, count=1, target=200):
@@ -171,6 +171,8 @@ class InternationalCorpusValidationTests(SimpleTestCase):
                     self.load()
 
 
+# Exercises multilingual serving: run with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class InternationalCorpusImportTests(TestCase):
     def setUp(self):
         from jokes.models import AgeRating, ContextTag, Format, Tone

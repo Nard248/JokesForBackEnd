@@ -51,6 +51,13 @@ from JokesForProject.auth_views import CREDENTIAL_ENDPOINT_AUTHENTICATION
 from notifications.models import EmailMessageLog, EmailVerification
 
 from .achievements import evaluate_for as evaluate_achievements_for
+from .content_languages import (
+    enabled_languages,
+    international_enabled,
+    is_language_enabled,
+    reader_language_q,
+    without_switched_off_language_packs,
+)
 from .discovery import (
     ALL_LANGUAGES,
     DISCOVERY_PARAMETERS,
@@ -332,6 +339,17 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
         culture_tags_param = request.query_params.get('culture_tags', '').strip()
         language_code = request.query_params.get('language', '').strip()
         ordering = request.query_params.get('ordering', '').strip()
+        # CONTENT_LANGUAGES: a switched-off language reads as omitted (the
+        # reader gets the default language, not an empty page), and country /
+        # culture selectors mean nothing with fewer than two languages.
+        language_omitted = 'language' not in request.query_params or (
+            bool(language_code)
+            and language_code.lower() != ALL_LANGUAGES
+            and not is_language_enabled(language_code)
+        )
+        international = international_enabled()
+        if not international:
+            culture_tags_param = ''
 
         # Build filters dict
         filters = {}
@@ -345,15 +363,15 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
             filters['context_tags'] = [t.strip() for t in context_tags_param.split(',') if t.strip()]
         if culture_tags_param:
             filters['culture_tags'] = [t.strip() for t in culture_tags_param.split(',') if t.strip()]
-        if 'language' not in request.query_params:
+        if language_omitted:
             # A browse with no language selector is served in the viewer's
-            # default language; a text search spans every language.
+            # default language; a text search spans every (enabled) language.
             if not query_text:
                 filters['language'] = default_language_code(request)
         elif language_code and language_code.lower() != ALL_LANGUAGES:
             filters['language'] = language_code.lower()
         country_code = request.query_params.get('country', '').strip().upper()
-        if country_code:
+        if country_code and international:
             filters['country'] = country_code
 
         # Use JokeManager.search() for combined search and filtering
@@ -362,7 +380,7 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
             filters=filters if filters else None,
             ordering=ordering if ordering else None,
             allowed_tiers=allowed_tiers(request),
-        )
+        ).filter(reader_language_q())
 
         # Vibe filter (P2): resolves to the vibe's M2M filter recipe.
         # Applied AFTER search() so it composes with all other filters.
@@ -785,9 +803,16 @@ class ContextTagViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class LanguageViewSet(viewsets.ReadOnlyModelViewSet):
-    """Viewset for languages (ISO 639-1 codes)."""
+    """Viewset for languages (ISO 639-1 codes): only those served to readers
+    (``CONTENT_LANGUAGES``), so clients hide language choice with fewer than 2."""
     queryset = Language.objects.all().order_by('name')
     serializer_class = LanguageSerializer
+
+    def get_queryset(self):
+        codes = enabled_languages()
+        qs = super().get_queryset()
+        return qs if codes is None else qs.filter(code__in=codes)
+
     # Bounded reference table read once to populate client pickers -- never
     # paginated. Inheriting the feed's PAGE_SIZE=10 (with no
     # page_size_query_param) silently truncated the catalogue and made the
@@ -801,6 +826,10 @@ class CountryViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = CountrySerializer
     permission_classes = [AllowAny]
     pagination_class = None
+
+    def get_queryset(self):
+        # Country discovery is switched off with the international content.
+        return super().get_queryset() if international_enabled() else Country.objects.none()
 
 
 class DiscoveryLocalesView(APIView):
@@ -818,6 +847,11 @@ class CultureTagViewSet(viewsets.ReadOnlyModelViewSet):
     """Viewset for cultural context tags (American, British, universal)."""
     queryset = CultureTag.objects.all().order_by('name')
     serializer_class = CultureTagSerializer
+
+    def get_queryset(self):
+        # Cultural context is switched off with the international content.
+        return super().get_queryset() if international_enabled() else CultureTag.objects.none()
+
     # Bounded reference table read once to populate client pickers -- never
     # paginated. Inheriting the feed's PAGE_SIZE=10 (with no
     # page_size_query_param) silently truncated the catalogue and made the
@@ -1100,6 +1134,7 @@ class CollectionViewSet(viewsets.ModelViewSet):
         collection = self.get_object()
         saved_jokes = SavedJoke.objects.filter(
             live_joke_q('joke__'),  # taken-down/held jokes vanish (FK bypasses JokeManager)
+            reader_language_q('joke__'),
             collection=collection,
             joke__content_tier__in=allowed_tiers(request),
         ).select_related('joke', 'joke__origin_country', 'collection')
@@ -1174,6 +1209,7 @@ class SavedJokeViewSet(
         """
         qs = SavedJoke.objects.filter(
             live_joke_q('joke__'),
+            reader_language_q('joke__'),
             user=self.request.user,
             # A save outlives the viewer's tier (show_mature switched off, a
             # tier_2 row saved before the gate): never serialize it back.
@@ -1604,7 +1640,9 @@ def joke_share_page(request, pk):
     render normally but carry `noindex` until a native speaker reviews them.
     """
     joke = get_object_or_404(
-        Joke.objects.select_related('format', 'age_rating', 'language').prefetch_related('tones'),
+        # A joke in a switched-off content language is gone for readers: 404.
+        Joke.objects.filter(reader_language_q())
+        .select_related('format', 'age_rating', 'language').prefetch_related('tones'),
         pk=pk,
     )
 
@@ -1900,6 +1938,14 @@ class MediaUploadView(APIView):
 # Phase 2: Joke Submission & Drafts
 # =============================================================================
 
+# Shown when a creator submits in a content language readers are not served
+# (CONTENT_LANGUAGES). Drafts stay free to save in any language.
+LANGUAGE_NOT_ACCEPTED_MESSAGE = (
+    'Only English jokes can be submitted right now. Change the joke language '
+    'to English, or keep it as a draft.'
+)
+
+
 class JokeSubmitView(generics.CreateAPIView):
     """POST /jokes/submit/ — Submit a new joke for moderation."""
 
@@ -1912,6 +1958,11 @@ class JokeSubmitView(generics.CreateAPIView):
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        language = serializer.validated_data.get('language')
+        if language is not None and not is_language_enabled(language.code):
+            return Response(
+                {'language': [LANGUAGE_NOT_ACCEPTED_MESSAGE]}, status=status.HTTP_400_BAD_REQUEST,
+            )
         self.perform_create(serializer)
         return Response(
             {'id': serializer.instance.id, 'status': 'pending', 'created_at': serializer.instance.created_at},
@@ -2102,6 +2153,8 @@ class JokeDraftSubmitView(APIView):
                 ],
             },
         )
+        if submission.language_id and not is_language_enabled(submission.language.code):
+            errors = {**(errors or {}), 'language': [LANGUAGE_NOT_ACCEPTED_MESSAGE]}
         if errors:
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -2138,6 +2191,7 @@ class FavoriteViewSet(
         # vanish from favorites (its quarantined media URLs would serialize).
         qs = Favorite.objects.filter(
             live_joke_q('joke__'),
+            reader_language_q('joke__'),
             user=self.request.user,
             joke__content_tier__in=allowed_tiers(self.request),
         ).select_related(
@@ -3716,6 +3770,7 @@ class RecentlyViewedView(APIView):
         qs = (
             JokeView.objects.filter(
                 live_joke_q('joke__'),  # taken-down/held jokes vanish (FK bypasses JokeManager)
+                reader_language_q('joke__'),
                 user=request.user,
                 joke__content_tier__in=allowed_tiers(request),
             )
@@ -3877,6 +3932,9 @@ class JokePackViewSet(viewsets.ReadOnlyModelViewSet):
         ).filter(
             Q(expires_at__isnull=True) | Q(expires_at__gt=now)
         )
+        # A pack whose jokes are all in a switched-off language is hidden; the
+        # detail serializer drops such entries from mixed packs (discovery_pool).
+        qs = without_switched_off_language_packs(qs)
         if any(discovery_selectors(self.request.query_params).values()):
             qs = qs.filter(
                 entries__joke_id__in=discovery_pool(self.request, default_language=False).values('pk'),

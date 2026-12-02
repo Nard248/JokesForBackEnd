@@ -52,6 +52,7 @@ from django.http import HttpResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET
 
+from .content_languages import reader_language_q, without_switched_off_language_packs
 from .managers import HUMAN_EDITORIAL_STATUSES
 from .models import Joke, JokePack
 from .serving import BASE_TIERS
@@ -91,6 +92,7 @@ def _public_joke_queryset():
     """Publicly-servable jokes -- exactly what an anonymous JokeViewSet
     request (GET /jokes/ or /jokes/<id>/) returns. See module docstring."""
     return Joke.objects.filter(
+        reader_language_q(),  # a switched-off content language 404s, so drop it here too
         is_removed=False, content_tier__in=BASE_TIERS,
         editorial_status__in=HUMAN_EDITORIAL_STATUSES,
     )
@@ -99,12 +101,14 @@ def _public_joke_queryset():
 def _public_pack_queryset():
     """Publicly-servable packs -- mirrors JokePackViewSet.get_queryset()."""
     now = timezone.now()
-    return (
+    qs = (
         JokePack.objects
         .filter(is_published=True)
         .filter(Q(publish_at__isnull=True) | Q(publish_at__lte=now))
         .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
     )
+    # Mirrors JokePackViewSet: a pack with only switched-off-language jokes 404s.
+    return without_switched_off_language_packs(qs)
 
 
 @require_GET

@@ -7,6 +7,7 @@ client that trusted the contract hit it; the iOS composer did, on its first
 submission.
 """
 from django.contrib.auth import get_user_model
+from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
@@ -15,6 +16,8 @@ from jokes.models import AgeRating, JokeSubmission, Language
 User = get_user_model()
 
 
+# Exercises multilingual serving: run with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class SubmitWithoutLanguageTests(APITestCase):
 
     @classmethod

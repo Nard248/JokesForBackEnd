@@ -102,6 +102,8 @@ class ManagerGateTests(GateFixture):
         render.assert_not_called()
 
 
+# Exercises multilingual serving: run with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class ReadSurfaceTests(GateFixture):
     def test_list_search_and_retrieve(self):
         tag = ContextTag.objects.create(name='Listtag', slug='listtag')
@@ -231,6 +233,8 @@ class CommunityGateTests(GateFixture):
 
 
 @override_settings(FRONTEND_URL='https://front.example')
+# Exercises multilingual serving: run with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class ShareAndSitemapTests(GateFixture):
     def test_share_page_held_404_screened_noindex_with_language(self):
         Joke.all_objects.filter(pk=self.screened.pk).update(language=self.de)
