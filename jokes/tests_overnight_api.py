@@ -3,14 +3,18 @@
 - UXC-006 (+QA-012, SWARM-005, PERF-003): client ``?page_size=`` (max 100) on
   the Studio list, the joke feed and saved jokes; the default stays 10.
 - UXR-003 (API support): ``/saved-jokes/?joke=<id>``.
+- UXR-016 / COPY-017: the daily archive never shows a future date.
 """
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.utils import timezone
+from freezegun import freeze_time
 from rest_framework.test import APITestCase
 
 from jokes.models import (
     AgeRating,
+    DailyJoke,
     Format,
     Joke,
     JokeSubmission,
@@ -23,6 +27,8 @@ User = get_user_model()
 DRAFTS_URL = '/api/v1/jokes/my-drafts/'
 JOKES_URL = '/api/v1/jokes/'
 SAVED_URL = '/api/v1/saved-jokes/'
+HISTORY_URL = '/api/v1/daily-jokes/history/'
+TOMORROW_URL = '/api/v1/daily-jokes/tomorrow/'
 
 
 def _joke(text, **kw):
@@ -140,3 +146,33 @@ class SavedJokeFilterTests(APITestCase):
     def test_invalid_filter_is_ignored(self):
         ids = self._joke_ids(joke='abc')
         self.assertCountEqual(ids, [self.target.pk, self.unrelated.pk])
+
+
+class DailyHistoryFutureDateTests(APITestCase):
+    """UXR-016: tomorrow/ stores tomorrow's pick; history must not list it."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            username='morning@example.com', email='morning@example.com', password='pw12345!',
+        )
+        cls.jokes = [_joke(f'Morning joke number {i}') for i in range(5)]
+
+    def setUp(self):
+        self.client.force_authenticate(self.user)
+
+    @freeze_time('2026-12-02 09:00:00')
+    def test_history_excludes_tomorrows_pick(self):
+        today = timezone.now().date()
+        DailyJoke.objects.create(user=self.user, joke=self.jokes[0], date=today)
+
+        teaser = self.client.get(TOMORROW_URL)
+        self.assertEqual(teaser.status_code, 200, teaser.content)
+        tomorrow = DailyJoke.objects.get(user=self.user, date__gt=today)
+
+        resp = self.client.get(HISTORY_URL)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        dates = [row['date'] for row in resp.json()]
+        self.assertIn(today.isoformat(), dates)
+        self.assertNotIn(tomorrow.date.isoformat(), dates)
+        self.assertTrue(all(d <= today.isoformat() for d in dates), dates)

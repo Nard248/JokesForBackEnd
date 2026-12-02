@@ -1468,6 +1468,9 @@ class DailyJokeViewSet(viewsets.GenericViewSet):
         """Get all available daily joke history, independent of paid plans."""
         queryset = self.get_queryset().filter(
             live_joke_q('joke__'),  # a taken-down or held joke drops out of history
+            # tomorrow/ persists tomorrow's pick for the teaser; the archive must
+            # not show it (in full) before its day.
+            date__lte=timezone.now().date(),
         ).select_related(
             'joke',
             'joke__format',
