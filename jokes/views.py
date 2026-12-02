@@ -112,6 +112,7 @@ from .models import (
     Vibe,
 )
 from .moderation import hidden_user_ids, visible_jokes
+from .pagination import ClientSizedPagination
 from .paywall import paywall_state
 from .recommendations import get_personalized_joke, get_recently_shown_joke_ids
 from .search import normalize_search_query
@@ -171,6 +172,7 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
     """
 
     serializer_class = JokeSerializer
+    pagination_class = ClientSizedPagination  # default 10; ?page_size= up to 100
 
     def get_queryset(self):
         """Optimized queryset with eager loading for nested serializer."""
@@ -1159,6 +1161,7 @@ class SavedJokeViewSet(
     """
 
     permission_classes = [IsAuthenticated]
+    pagination_class = ClientSizedPagination  # default 10; ?page_size= up to 100
 
     def get_queryset(self):
         """Return saved jokes for the current user with related data.
@@ -1835,6 +1838,7 @@ class JokeDraftListView(generics.ListCreateAPIView):
 
     permission_classes = [IsAuthenticated]
     serializer_class = JokeSubmissionListSerializer
+    pagination_class = ClientSizedPagination  # default 10; ?page_size= up to 100
 
     def get_queryset(self):
         return JokeSubmission.objects.filter(
