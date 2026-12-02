@@ -1,9 +1,12 @@
 from collections import Counter
 from datetime import timedelta
 
-from django.contrib import admin
+from django import forms
+from django.contrib import admin, messages
+from django.contrib.admin import helpers
 from django.db import transaction
 from django.db.models import Case, IntegerField, Value, When
+from django.template.response import TemplateResponse
 from django.utils import timezone
 from django.utils.html import format_html
 
@@ -362,20 +365,61 @@ class FavoriteAdmin(admin.ModelAdmin):
     joke_preview.short_description = 'Joke'
 
 
+REJECTION_REASON_REQUIRED = (
+    'Give a reason: the author sees it in their rejection notice '
+    '(statement of reasons) and can appeal against it.'
+)
+SUBMISSION_PREVIEW_CHARS = 120
+
+
+class JokeSubmissionAdminForm(forms.ModelForm):
+    """Change-form validation only (no schema change): a rejection must carry
+    a reason, because the author's notice and appeal right are built on it."""
+
+    class Meta:
+        model = JokeSubmission
+        fields = '__all__'
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get('status') == 'rejected':
+            reason = (cleaned.get('rejection_reason') or '').strip()
+            if not reason:
+                self.add_error('rejection_reason', REJECTION_REASON_REQUIRED)
+            else:
+                cleaned['rejection_reason'] = reason
+        return cleaned
+
+
+class RejectSubmissionsForm(forms.Form):
+    """Intermediate form of the 'Reject selected' bulk action."""
+
+    rejection_reason = forms.CharField(
+        label='Reason for rejection',
+        help_text='Sent to every selected author in their rejection notice.',
+        widget=forms.Textarea(attrs={'rows': 4, 'cols': 80}),
+        error_messages={'required': REJECTION_REASON_REQUIRED},
+    )
+
+
 @admin.register(JokeSubmission)
 class JokeSubmissionAdmin(admin.ModelAdmin):
+    form = JokeSubmissionAdminForm
     list_display = ['user', 'text_preview', 'media_preview', 'safesearch_flags',
-                    'format', 'status', 'updated_at']
+                    'format', 'language', 'age_rating', 'status', 'updated_at']
+    list_select_related = ['user', 'format', 'language', 'age_rating']
     list_filter = ['status', 'format', 'age_rating']
     search_fields = ['user__email', 'text', 'setup', 'punchline']
     filter_horizontal = ['tones', 'context_tags', 'culture_tags', 'countries']
     readonly_fields = ['created_at', 'updated_at']
     raw_id_fields = ['published_joke']
-    actions = ['approve_and_publish']
+    actions = ['approve_and_publish', 'reject_selected']
 
     def text_preview(self, obj):
         text = obj.text or obj.setup or (obj.lines[0] if obj.lines else '')
-        return text[:50] + '...' if len(text) > 50 else text
+        if len(text) > SUBMISSION_PREVIEW_CHARS:
+            return text[:SUBMISSION_PREVIEW_CHARS] + '...'
+        return text
     text_preview.short_description = 'Content'
 
     def media_preview(self, obj):
@@ -487,6 +531,60 @@ class JokeSubmissionAdmin(admin.ModelAdmin):
             request,
             f'Published {created} submission(s); skipped {skipped} error(s); '
             f'{non_pending} not in pending status were ignored.',
+        )
+
+    @admin.action(description='Reject selected submissions (reason required)')
+    def reject_selected(self, request, queryset):
+        """Bulk reject with one required reason. Pending submissions only;
+        published jokes are taken down via ContentReportAdmin.take_down_joke.
+        Each rejection is a full save(), the same path as a single rejection
+        in the change form, so the jokes.signals receiver sends each author a
+        'joke_rejected' notice carrying the reason."""
+        pending = queryset.filter(status='pending')
+        non_pending = queryset.exclude(status='pending').count()
+        if not pending.exists():
+            self.message_user(
+                request,
+                'None of the selected submissions is pending review; nothing '
+                'was rejected. Published jokes are removed with the takedown '
+                'action on content reports.',
+                level=messages.WARNING,
+            )
+            return None
+        if 'apply' in request.POST:
+            form = RejectSubmissionsForm(request.POST)
+            if form.is_valid():
+                reason = form.cleaned_data['rejection_reason'].strip()
+                rejected = 0
+                for submission in pending:
+                    with transaction.atomic():
+                        submission.status = 'rejected'
+                        submission.rejection_reason = reason
+                        submission.save(
+                            update_fields=['status', 'rejection_reason', 'updated_at'],
+                        )
+                    rejected += 1
+                self.message_user(
+                    request,
+                    f'Rejected {rejected} submission(s); '
+                    f'{non_pending} not in pending status were ignored.',
+                )
+                return None
+        else:
+            form = RejectSubmissionsForm()
+        context = {
+            **self.admin_site.each_context(request),
+            'title': 'Reject selected submissions',
+            'opts': self.model._meta,
+            'form': form,
+            'pending': pending.select_related('user'),
+            'non_pending': non_pending,
+            'selected_ids': queryset.values_list('pk', flat=True),
+            'action_checkbox_name': helpers.ACTION_CHECKBOX_NAME,
+            'preview_chars': SUBMISSION_PREVIEW_CHARS,
+        }
+        return TemplateResponse(
+            request, 'admin/jokes/jokesubmission/reject_selected.html', context,
         )
 
 
