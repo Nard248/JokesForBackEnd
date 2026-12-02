@@ -9,12 +9,15 @@
   the under-13 rejection (no user row) is unchanged.
 """
 import re
+from datetime import date
 from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APITestCase
 
 from inbox.models import Notification
 from jokes.admin import (
@@ -27,6 +30,7 @@ from jokes.models import AgeRating, Format, Joke, JokeSubmission, Language
 User = get_user_model()
 
 CHANGELIST_URL = '/admin/jokes/jokesubmission/'
+REG_URL = '/api/v1/auth/registration/'
 _FRONTEND_URL = 'https://jokesforfront.web.app'
 # Admin pages use {% static %}; the manifest storage needs collectstatic.
 _PLAIN_STATIC = {
@@ -252,3 +256,44 @@ class SharePageOgImageFallbackTests(TestCase):
         self.assertNotIn('name="twitter:image"', body)
         self.assertNotIn('og-default.png', body)
         self.assertNotIn(joke.text, body)
+
+
+def _years_ago(years):
+    today = timezone.now().date()
+    try:
+        return today.replace(year=today.year - years)
+    except ValueError:  # 29 February
+        return today.replace(year=today.year - years, day=28)
+
+
+@override_settings(EMAIL_VERIFICATION_REQUIRED=False)
+class RegistrationDobLowerBoundTests(APITestCase):
+    """SWARM-023: a DOB more than 120 years ago is a typo, rejected with a
+    plain message; the under-13 gate is unchanged."""
+
+    def _post(self, email, dob):
+        return self.client.post(REG_URL, {
+            'email': email, 'password1': 'Sup3rSecret!', 'password2': 'Sup3rSecret!',
+            'date_of_birth': dob,
+        }, format='json')
+
+    def test_dob_1880_is_rejected_without_a_user_row(self):
+        resp = self._post('old@example.com', date(1880, 1, 1).isoformat())
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.json()['date_of_birth'], ['Enter a real date of birth.'])
+        self.assertFalse(User.objects.filter(email='old@example.com').exists())
+
+    def test_121_years_ago_is_rejected(self):
+        resp = self._post('old121@example.com', _years_ago(121).isoformat())
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn('date_of_birth', resp.json())
+
+    def test_exactly_120_years_ago_is_accepted(self):
+        resp = self._post('old120@example.com', _years_ago(120).isoformat())
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_under_13_still_rejected_with_no_user_row(self):
+        resp = self._post('kid@example.com', _years_ago(12).isoformat())
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn('at least 13 years old', resp.json()['date_of_birth'][0])
+        self.assertFalse(User.objects.filter(email='kid@example.com').exists())
