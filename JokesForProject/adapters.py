@@ -30,7 +30,7 @@ DOB_REQUEST_ATTR = 'jokesfor_dob_raw'
 
 # Mirrors EmailOnlyRegisterSerializer.validate_date_of_birth exactly.
 MIN_AGE = 13
-UNDER_MIN_AGE_MESSAGE = 'You must be at least 13 years old to use Jokes For.'
+UNDER_MIN_AGE_MESSAGE = 'You must be at least 13 years old to use JokesFor.'
 INVALID_DOB_MESSAGE = 'Enter a valid date of birth.'
 DOB_REQUIRED_CODE = 'dob_required'
 DOB_REQUIRED_MESSAGE = 'Date of birth is required to continue.'

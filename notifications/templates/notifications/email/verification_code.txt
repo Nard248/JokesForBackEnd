@@ -1,4 +1,4 @@
-Confirm your email to finish setting up your Jokes For account.
+Confirm your email to finish setting up your JokesFor account.
 
 Your code: {{ code }}
 

@@ -191,7 +191,7 @@ def _html_page(heading, message):
                margin:0; padding:24px; display:flex; justify-content:center;">
     <div style="max-width:480px; background:#ffffff; border-radius:12px; padding:32px;
                 text-align:center;">
-      <div style="font-size:20px; font-weight:700; color:#6A1CF6; padding-bottom:16px;">Jokes For</div>
+      <div style="font-size:20px; font-weight:700; color:#6A1CF6; padding-bottom:16px;">JokesFor</div>
       <h1 style="font-size:17px; color:#222; margin:0 0 8px;">{heading}</h1>
       <p style="font-size:14px; color:#555; line-height:1.5; margin:0;">{message}</p>
     </div>
@@ -218,7 +218,7 @@ def _confirm_page(label, token, action_url):
                margin:0; padding:24px; display:flex; justify-content:center;">
     <div style="max-width:480px; background:#ffffff; border-radius:12px; padding:32px;
                 text-align:center;">
-      <div style="font-size:20px; font-weight:700; color:#6A1CF6; padding-bottom:16px;">Jokes For</div>
+      <div style="font-size:20px; font-weight:700; color:#6A1CF6; padding-bottom:16px;">JokesFor</div>
       <h1 style="font-size:17px; color:#222; margin:0 0 8px;">Unsubscribe from {label}?</h1>
       <p style="font-size:14px; color:#555; line-height:1.5; margin:0 0 20px;">
         Click below to confirm. You can always turn this back on later from your account settings.

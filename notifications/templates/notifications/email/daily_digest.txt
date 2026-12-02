@@ -5,7 +5,8 @@ Today's joke is ready for you.
 Reveal the punchline: {{ reveal_url }}
 
 ---
-You're getting this because you're subscribed to the Jokes For daily digest.
+You're getting this because you're subscribed to the JokesFor daily digest.
 Unsubscribe: {{ unsubscribe_url }}
-
-Jokes For - [COMPANY POSTAL ADDRESS]
+{% if postal_address %}
+JokesFor - {{ postal_address }}
+{% endif %}
