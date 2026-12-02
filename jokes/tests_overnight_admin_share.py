@@ -8,6 +8,8 @@
 - SWARM-023: registration rejects a date of birth more than 120 years ago;
   the under-13 rejection (no user row) is unchanged.
 """
+import re
+from unittest.mock import patch
 
 from django.conf import settings
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
@@ -20,11 +22,12 @@ from jokes.admin import (
     JokeSubmissionAdmin,
     JokeSubmissionAdminForm,
 )
-from jokes.models import AgeRating, Format, JokeSubmission, Language
+from jokes.models import AgeRating, Format, Joke, JokeSubmission, Language
 
 User = get_user_model()
 
 CHANGELIST_URL = '/admin/jokes/jokesubmission/'
+_FRONTEND_URL = 'https://jokesforfront.web.app'
 # Admin pages use {% static %}; the manifest storage needs collectstatic.
 _PLAIN_STATIC = {
     **settings.STORAGES,
@@ -196,3 +199,56 @@ class SubmissionListColumnsTests(TestCase):
         self.assertEqual(admin_obj.text_preview(sub), 'x' * 120 + '...')
         short = _submission(author, text='y' * 120)
         self.assertEqual(admin_obj.text_preview(short), 'y' * 120)
+
+
+def _meta(html, *, property_=None, name=None):
+    attr, value = ('property', property_) if property_ else ('name', name)
+    match = re.search(rf'<meta {attr}="{re.escape(value)}" content="([^"]*)"', html)
+    return match.group(1) if match else None
+
+
+@override_settings(FRONTEND_URL=_FRONTEND_URL + '/')
+class SharePageOgImageFallbackTests(TestCase):
+    """SWARM-026: a joke without a share card still gets an og:image."""
+
+    def _joke(self, tier='tier_1'):
+        fmt, age, lang = _taxonomy()
+        # No card generated: patch the PNG renderer so share_image stays blank.
+        with patch.object(Joke, '_generate_share_image'):
+            joke = Joke.objects.create(
+                text='Knock knock. Who is there? A fallback image.',
+                format=fmt, age_rating=age, language=lang, content_tier=tier,
+            )
+        Joke.objects.filter(pk=joke.pk).update(share_image='')
+        return Joke.objects.get(pk=joke.pk)
+
+    def test_no_share_card_falls_back_to_og_default_png(self):
+        joke = self._joke()
+        self.assertFalse(joke.share_image)
+        resp = self.client.get(f'/jokes/{joke.pk}/share/')
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode()
+        expected = f'{_FRONTEND_URL}/og-default.png'
+        self.assertEqual(_meta(html, property_='og:image'), expected)
+        self.assertTrue(_meta(html, property_='og:image').endswith('/og-default.png'))
+        self.assertEqual(_meta(html, name='twitter:image'), expected)
+        self.assertEqual(_meta(html, property_='og:image:width'), '1200')
+        self.assertEqual(_meta(html, property_='og:image:height'), '630')
+
+    def test_share_card_still_wins_over_fallback(self):
+        joke = self._joke()
+        Joke.objects.filter(pk=joke.pk).update(share_image=f'share_cards/joke-{joke.pk}.png')
+        html = self.client.get(f'/jokes/{joke.pk}/share/').content.decode()
+        self.assertTrue(_meta(html, property_='og:image').endswith(f'joke-{joke.pk}.png'))
+        self.assertNotIn('og-default.png', html)
+
+    def test_mature_redirect_shell_stays_content_free(self):
+        joke = self._joke(tier='tier_2')
+        resp = self.client.get(f'/jokes/{joke.pk}/share/')  # anonymous
+        self.assertEqual(resp.status_code, 200)
+        self.assertTemplateUsed(resp, 'jokes/share_redirect.html')
+        body = resp.content.decode()
+        self.assertNotIn('property="og:image"', body)
+        self.assertNotIn('name="twitter:image"', body)
+        self.assertNotIn('og-default.png', body)
+        self.assertNotIn(joke.text, body)
