@@ -1181,6 +1181,12 @@ class SavedJokeViewSet(
             'joke__tones', 'joke__context_tags', 'joke__culture_tags', 'joke__countries', 'joke__media__asset'
         )
 
+        # Optional ?joke=<id>: "is this joke saved?" for one detail page,
+        # without paging through the whole library. A non-integer is ignored.
+        joke_param = self.request.query_params.get('joke', '').strip()
+        if joke_param.isdigit():
+            qs = qs.filter(joke_id=int(joke_param))
+
         ordering = self.request.query_params.get('ordering', '-saved_at')
         ordering_map = {
             '-saved_at': '-created_at',
@@ -1190,6 +1196,17 @@ class SavedJokeViewSet(
         }
         qs = qs.order_by(ordering_map.get(ordering, '-created_at'))
         return qs
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(name='joke', type=int, description=(
+                'Only the save(s) of this joke id. A non-integer value is ignored.'
+            )),
+            OpenApiParameter(name='ordering', type=str, description='-saved_at (default) | saved_at'),
+        ],
+    )
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
 
     def get_serializer_class(self):
         """Return appropriate serializer based on action."""

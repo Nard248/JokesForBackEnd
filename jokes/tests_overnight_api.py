@@ -2,6 +2,7 @@
 
 - UXC-006 (+QA-012, SWARM-005, PERF-003): client ``?page_size=`` (max 100) on
   the Studio list, the joke feed and saved jokes; the default stays 10.
+- UXR-003 (API support): ``/saved-jokes/?joke=<id>``.
 """
 from unittest.mock import patch
 
@@ -101,3 +102,41 @@ class ClientPageSizeTests(APITestCase):
         body = self._get(SAVED_URL, page_size=100)
         self.assertEqual(body['count'], 15)
         self.assertEqual(len(body['results']), 15)
+
+
+class SavedJokeFilterTests(APITestCase):
+    """UXR-003: the detail page asks "is this joke saved?" with ?joke=<id>."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            username='saver@example.com', email='saver@example.com', password='pw12345!',
+        )
+        cls.other = User.objects.create_user(
+            username='other-saver@example.com', email='other-saver@example.com', password='pw12345!',
+        )
+        cls.target = _joke('The saved one')
+        cls.unrelated = _joke('Another saved one')
+        cls.unsaved = _joke('Never saved')
+        SavedJoke.objects.create(user=cls.user, joke=cls.target)
+        SavedJoke.objects.create(user=cls.user, joke=cls.unrelated)
+        # Another user's save of the same joke must never show up.
+        SavedJoke.objects.create(user=cls.other, joke=cls.target)
+
+    def setUp(self):
+        self.client.force_authenticate(self.user)
+
+    def _joke_ids(self, **params):
+        resp = self.client.get(SAVED_URL, params)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return [row['joke']['id'] for row in resp.json()['results']]
+
+    def test_filter_returns_only_that_joke(self):
+        self.assertEqual(self._joke_ids(joke=self.target.pk), [self.target.pk])
+
+    def test_filter_on_an_unsaved_joke_is_empty(self):
+        self.assertEqual(self._joke_ids(joke=self.unsaved.pk), [])
+
+    def test_invalid_filter_is_ignored(self):
+        ids = self._joke_ids(joke='abc')
+        self.assertCountEqual(ids, [self.target.pk, self.unrelated.pk])
