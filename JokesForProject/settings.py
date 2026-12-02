@@ -327,6 +327,8 @@ REST_FRAMEWORK = {
         # every app launch and must not be, which is why they are separate.
         'native_login': os.getenv('THROTTLE_NATIVE_LOGIN', '20/hour'),
         'native_refresh': os.getenv('THROTTLE_NATIVE_REFRESH', '120/hour'),
+        # Per-account login throttle, keyed on the normalised email (D-15).
+        'login_email': os.getenv('THROTTLE_LOGIN_EMAIL', '20/hour'),
     },
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_VERSIONING_CLASS': 'rest_framework.versioning.URLPathVersioning',
@@ -339,7 +341,7 @@ REST_FRAMEWORK = {
 # https://drf-spectacular.readthedocs.io/en/latest/settings.html
 
 SPECTACULAR_SETTINGS = {
-    'TITLE': 'Jokes For API',
+    'TITLE': 'JokesFor API',
     'DESCRIPTION': 'API for discovering and searching jokes',
     'VERSION': '1.0.0',
 }
@@ -494,7 +496,17 @@ EMAIL_BACKEND = os.getenv(
 # unused) in production, where EMAIL_BACKEND is Resend.
 EMAIL_FILE_PATH = os.getenv('EMAIL_FILE_PATH', '')
 ANYMAIL = {'RESEND_API_KEY': os.getenv('RESEND_API_KEY', '')}
-DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'Jokes For <noreply@localhost>')
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'JokesFor <noreply@localhost>')
+
+# Sender's physical postal address for the email footer (CAN-SPAM). Empty =
+# the footer line is omitted entirely (never a placeholder). Set it before
+# enabling digests in production.
+COMPANY_POSTAL_ADDRESS = os.getenv('COMPANY_POSTAL_ADDRESS', '')
+
+# Content languages served (English-only MVP, owner decision 2026-12-03).
+# Comma-separated codes ('en', 'en,hy') or 'all'. Readers use
+# getattr(settings, 'CONTENT_LANGUAGES', 'en').
+CONTENT_LANGUAGES = os.getenv('CONTENT_LANGUAGES', 'en')
 
 # Registration email verification (the notifications app).
 # EMAIL_VERIFICATION_REQUIRED is the deploy gate: keep False until a real email
