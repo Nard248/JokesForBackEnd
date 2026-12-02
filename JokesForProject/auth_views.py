@@ -28,7 +28,10 @@ from dj_rest_auth.jwt_auth import (
 from dj_rest_auth.views import LoginView, LogoutView
 from django.core.exceptions import ObjectDoesNotExist
 from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.settings import api_settings
 from rest_framework_simplejwt.exceptions import InvalidToken
+
+from JokesForProject.throttles import LoginEmailThrottle
 
 
 class OrphanSafeRefreshMixin:
@@ -69,6 +72,8 @@ CREDENTIAL_ENDPOINT_AUTHENTICATION = [StaleTolerantJWTCookieAuthentication]
 
 class StaleTolerantLoginView(LoginView):
     authentication_classes = CREDENTIAL_ENDPOINT_AUTHENTICATION
+    # The per-IP defaults stay; the per-email throttle is added on top (D-15).
+    throttle_classes = [*api_settings.DEFAULT_THROTTLE_CLASSES, LoginEmailThrottle]
 
 
 class StaleTolerantLogoutView(LogoutView):
