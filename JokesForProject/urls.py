@@ -37,6 +37,7 @@ from JokesForProject.auth_views import (
     StaleTolerantLogoutView,
 )
 from JokesForProject.health import healthz, readyz
+from JokesForProject.session_views import LogoutAllView
 from notifications.views import EmailUnsubscribeView, RunDigestsView
 
 urlpatterns = [
@@ -104,6 +105,9 @@ urlpatterns = [
     # (JokesForProject/auth_views.py).
     re_path(r'^api/v1/auth/login/?$', StaleTolerantLoginView.as_view(), name='rest_login'),
     re_path(r'^api/v1/auth/logout/?$', StaleTolerantLogoutView.as_view(), name='rest_logout'),
+    # Sign out of all devices: blacklists every refresh token of the user
+    # (JokesForProject/session_views.py). dj_rest_auth defines no such route.
+    path('api/v1/auth/logout-all/', LogoutAllView.as_view(), name='logout-all'),
     re_path(r'^api/v1/auth/token/refresh/?$', CookieTokenRefreshView.as_view(), name='token_refresh'),
     path('api/v1/auth/', include('dj_rest_auth.urls')),
     # Override registration root with cookie-setting variant; include still owns
