@@ -535,22 +535,35 @@ def build_creator_insights(creator, period, *, allowed_content_tiers=None):
             'dwell_samples': overview['dwell_samples'],
             'audience_minimum': MIN_AUDIENCE_SIZE,
         },
+        # Plain-language notes, each prefixed with the metric it explains.
+        # Copy only: the keys are part of the response contract and stay stable.
         'measurement_notes': {
-            'population': ('Currently consenting adults only, counting only activity recorded at or after each '
-                           "person's latest analytics opt-in; creator self-interactions excluded. This is not total audience."),
-            'views': ('Recorded opens/reveals since each reader\'s latest analytics opt-in; repeats may count after the '
-                      'debounce window.'),
-            'open_rate': 'Fraction of daily user/joke impressions with a same-user/joke/day open or reveal, not an attributed causal conversion.',
-            'attention': 'Optional client dwell/playback samples, not proof of attention. Averages are per sample/segment, not per reader or session. Coverage varies by client; native completeness is not established. Missing playback/scroll completion is unknown, not zero.',
-            'retention': 'Optional impressions, dwell and playback cover the most recent 90 days. Operational opens and surviving engagement edges have separate history; longer periods do not imply equal coverage.',
-            'anonymous': 'Anonymous readers and shares are excluded; no anonymous audience identifier is collected.',
-            'engagement': ('Reactions, favorites and saves are surviving edges created in the window and after the '
-                           "person's latest opt-in; removals rewrite historical totals."),
-            'followers': ('Consenting adult followers who followed after their latest opt-in. Growth series counts '
-                          'surviving follows by creation date, not gains or net growth.'),
-            'shares': 'Recorded share initiations, not confirmed downstream consumption.',
-            'audience': 'Viewed content tags, not demographic or cross-creator preferences; groups below 20 readers are suppressed.',
-            'time_zone': 'UTC; week is 7 inclusive dates, month is 30, daily series always spans 28 dates.',
+            'population': ('Readers: signed-in adults who agreed to share analytics, counting only what they did '
+                           'after they last agreed. Your own activity is left out. This is not your total audience.'),
+            'views': ('Views: each time a reader opened one of your jokes or revealed its punchline. A reader who '
+                      'comes back to the same joke later can count again.'),
+            'open_rate': ('Open rate: of the times your jokes appeared on a reader\'s screen, the share where that '
+                          'reader also opened the joke on the same day. It shows a pattern, not proof that seeing '
+                          'the joke made them open it.'),
+            'payoff_rate': 'Punchline reveal rate: of all views, the share where the reader revealed the punchline.',
+            'attention': ('Reading time: some apps report how long a joke stayed on screen or how long media played. '
+                          'These reports are optional and do not prove anyone read or watched. Averages are per '
+                          'report, not per reader. A missing value means we do not know, not zero.'),
+            'retention': ('History: on-screen time and playback reports are kept for the last 90 days only. Opens, '
+                          'reactions, saves and follows are kept longer, so long periods mix different amounts of '
+                          'history.'),
+            'anonymous': 'Signed-out readers: their views and shares are not counted, and we do not track them.',
+            'engagement': ('Reactions, favorites and saves: counted when they were made in this period by readers who '
+                           'agreed to analytics, and only if they are still in place. When a reader removes one, '
+                           'it also disappears from past totals.'),
+            'followers': ('Followers: readers who agreed to analytics and followed you after agreeing. The growth '
+                          'chart shows current followers by the day they followed; it does not show unfollows.'),
+            'shares': ('Share initiations: times a reader started to share one of your jokes. We cannot see whether '
+                       'anyone opened what they shared.'),
+            'audience': ('Audience taste: the tags of the jokes readers viewed, not who the readers are. Groups '
+                         f'smaller than {MIN_AUDIENCE_SIZE} readers are hidden to protect their privacy.'),
+            'time_zone': ('Dates: days run midnight to midnight UTC. Week covers the last 7 days and month the last '
+                          '30, both including today. The daily charts always cover the last 28 days.'),
         },
     }
 
