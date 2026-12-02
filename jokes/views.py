@@ -3276,6 +3276,8 @@ class DataExportView(APIView):
             },
             'profile': [
                 {
+                    'display_name': p.display_name,
+                    'handle': p.handle,
                     'bio': p.bio,
                     'avatar': p.avatar.name or '',
                     'is_premium': p.is_premium,

@@ -5,7 +5,11 @@
 - UXR-003 (API support): ``/saved-jokes/?joke=<id>``.
 - UXR-016 / COPY-017: the daily archive never shows a future date.
 - SWARM-018: Top jokesters honours blocks in both directions.
+- SWARM-028: the data export carries the public identity.
 """
+import io
+import json
+import zipfile
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -32,6 +36,7 @@ SAVED_URL = '/api/v1/saved-jokes/'
 HISTORY_URL = '/api/v1/daily-jokes/history/'
 TOMORROW_URL = '/api/v1/daily-jokes/tomorrow/'
 TOP_JOKESTERS_URL = '/api/v1/users/top-jokesters/'
+EXPORT_URL = '/api/v1/users/me/data-export/'
 
 
 def _joke(text, **kw):
@@ -225,3 +230,27 @@ class TopJokestersBlockTests(APITestCase):
         self.client.force_authenticate(self.blocker)
         rows = self.client.get(TOP_JOKESTERS_URL, {'limit': 100}).json()['results']
         self.assertEqual([r['rank'] for r in rows], list(range(1, len(rows) + 1)))
+
+
+class DataExportIdentityTests(APITestCase):
+    """SWARM-028: the GDPR export carries the user's public identity."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            username='identity-export@example.com', email='identity-export@example.com',
+            password='pw12345!',
+        )
+        cls.user.profile.display_name = 'Pun Queen'
+        cls.user.profile.handle = 'punqueen'
+        cls.user.profile.save()
+
+    def test_export_profile_includes_display_name_and_handle(self):
+        self.client.force_authenticate(self.user)
+        resp = self.client.get(EXPORT_URL)
+        self.assertEqual(resp.status_code, 200)
+        archive = zipfile.ZipFile(io.BytesIO(resp.content))
+        data = json.loads(archive.read(archive.namelist()[0]))
+        profile = data['profile'][0]
+        self.assertEqual(profile['display_name'], 'Pun Queen')
+        self.assertEqual(profile['handle'], 'punqueen')
