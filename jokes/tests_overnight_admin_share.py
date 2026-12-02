@@ -13,9 +13,10 @@ from datetime import date
 from unittest.mock import patch
 
 from django.conf import settings
+from django.contrib import admin
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import RequestFactory, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -159,7 +160,18 @@ class SubmissionAdminFormTests(TestCase):
         cls.author = User.objects.create_user(
             username='c@example.com', email='c@example.com', password='x',
         )
+        cls.moderator = User.objects.create_superuser(
+            username='mod2@example.com', email='mod2@example.com', password='x',
+        )
         cls.fmt, cls.age, cls.lang = _taxonomy()
+
+    def _form(self, data):
+        """The form exactly as the registered admin builds it."""
+        model_admin = admin.site._registry[JokeSubmission]
+        self.assertIs(model_admin.form, JokeSubmissionAdminForm)
+        request = RequestFactory().get(CHANGELIST_URL)
+        request.user = self.moderator
+        return model_admin.get_form(request)(data=data)
 
     def _data(self, **overrides):
         data = {
@@ -172,16 +184,16 @@ class SubmissionAdminFormTests(TestCase):
 
     def test_rejected_without_reason_is_invalid(self):
         for blank in ('', '   '):
-            form = JokeSubmissionAdminForm(data=self._data(rejection_reason=blank))
+            form = self._form(self._data(rejection_reason=blank))
             self.assertFalse(form.is_valid())
             self.assertIn('rejection_reason', form.errors)
 
     def test_rejected_with_reason_is_valid(self):
-        form = JokeSubmissionAdminForm(data=self._data(rejection_reason='Too long.'))
+        form = self._form(self._data(rejection_reason='Too long.'))
         self.assertTrue(form.is_valid(), form.errors)
 
     def test_other_statuses_do_not_need_a_reason(self):
-        form = JokeSubmissionAdminForm(data=self._data(status='pending'))
+        form = self._form(self._data(status='pending'))
         self.assertTrue(form.is_valid(), form.errors)
 
 

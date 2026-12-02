@@ -374,11 +374,8 @@ SUBMISSION_PREVIEW_CHARS = 120
 
 class JokeSubmissionAdminForm(forms.ModelForm):
     """Change-form validation only (no schema change): a rejection must carry
-    a reason, because the author's notice and appeal right are built on it."""
-
-    class Meta:
-        model = JokeSubmission
-        fields = '__all__'
+    a reason, because the author's notice and appeal right are built on it.
+    No Meta: ModelAdmin.get_form() binds the model and the admin's fields."""
 
     def clean(self):
         cleaned = super().clean()
