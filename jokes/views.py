@@ -62,6 +62,7 @@ from .discovery import (
     servable_jokes,
 )
 from .identity import (
+    is_reserved_handle,
     is_valid_handle,
     normalize_handle,
     public_display_name,
@@ -2296,14 +2297,21 @@ class UserProfileView(APIView):
                 'first_name': {'type': 'string'},
                 'last_name': {'type': 'string'},
                 'bio': {'type': 'string'},
-                'display_name': {'type': 'string', 'description': 'Truncated to 50 characters.'},
-                'handle': {'type': 'string', 'description': '3-30 chars [a-z0-9_]; "" clears it.'},
+                'display_name': {'type': 'string', 'description': (
+                    'Trimmed, then truncated to 50 characters; "" clears it. '
+                    'A whitespace-only value is rejected (400).'
+                )},
+                'handle': {'type': 'string', 'description': (
+                    '3-30 chars [a-z0-9_]; "" clears it. Reserved staff/platform '
+                    'handles (admin, support, jokesfor*, ...) are rejected (400).'
+                )},
             },
         }},
         responses={
             200: _USER_PROFILE_SCHEMA,
             400: {'type': 'object', 'properties': {
                 'handle': {'type': 'array', 'items': {'type': 'string'}},
+                'display_name': {'type': 'array', 'items': {'type': 'string'}},
             }},
         },
     )
@@ -2324,11 +2332,29 @@ class UserProfileView(APIView):
         if 'bio' in request.data:
             profile.bio = request.data['bio']
         if 'display_name' in request.data:
-            profile.display_name = (request.data['display_name'] or '')[:50]
+            raw_name = str(request.data['display_name'] or '')
+            name = raw_name.strip()
+            # "" (or null) still clears the name -> the public fallback; a
+            # whitespace-only name would render as a blank identity (QA-018).
+            if raw_name and not name:
+                return Response(
+                    {'display_name': ["Display name can't be blank."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            profile.display_name = name[:50]
         if 'handle' in request.data:
             raw = normalize_handle(request.data['handle'])
             if raw == '':
                 profile.handle = None
+            elif raw == profile.handle:
+                # Unchanged: re-sending the current handle (the settings form
+                # always sends both fields) never fails a display-name edit.
+                pass
+            elif is_reserved_handle(raw):
+                return Response(
+                    {'handle': ['That handle is reserved. Please pick another one.']},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             elif not is_valid_handle(raw):
                 return Response(
                     {'handle': ['Handle must be 3-30 chars: lowercase letters, numbers, or underscore.']},

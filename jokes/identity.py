@@ -9,6 +9,16 @@ import re
 
 HANDLE_RE = re.compile(r'^[a-z0-9_]{3,30}$')
 
+# Handles nobody may claim: they read as staff or as the platform itself on the
+# public leaderboard and creator pages (QA-018). Compared after normalization
+# (lower-case, no '@'). Anything starting with 'jokesfor' is reserved as well.
+RESERVED_HANDLES = frozenset({
+    'admin', 'administrator', 'support', 'help', 'moderator', 'mod', 'staff',
+    'root', 'system', 'api', 'team', 'security', 'official', 'jokesfor',
+    'jokesfor_official', 'me', 'settings', 'null', 'undefined',
+})
+RESERVED_HANDLE_PREFIX = 'jokesfor'
+
 
 def _profile(user):
     """Safely fetch the related UserProfile (signal auto-creates it; be defensive)."""
@@ -60,6 +70,13 @@ def normalize_handle(value):
     return value.strip().lstrip('@').lower()
 
 
+def is_reserved_handle(value):
+    """True for a staff/platform handle (see RESERVED_HANDLES). Case-insensitive."""
+    v = (value or '').lower()
+    return v in RESERVED_HANDLES or v.startswith(RESERVED_HANDLE_PREFIX)
+
+
 def is_valid_handle(value):
-    """3–30 chars, lowercase alphanumeric + underscore (already normalized)."""
-    return bool(HANDLE_RE.match(value or ''))
+    """3–30 chars, lowercase alphanumeric + underscore (already normalized),
+    and not a reserved staff/platform handle."""
+    return bool(HANDLE_RE.match(value or '')) and not is_reserved_handle(value)
