@@ -67,7 +67,7 @@ class EmailOnlyRegisterSerializer(serializers.Serializer):
         )
         if years < 13:
             raise serializers.ValidationError(
-                'You must be at least 13 years old to use Jokes For.'
+                'You must be at least 13 years old to use JokesFor.'
             )
         # Plausibility bound only (typos such as 1880): the age calculation
         # and the under-13 rejection above are unchanged.
