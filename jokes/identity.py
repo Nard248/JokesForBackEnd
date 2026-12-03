@@ -6,6 +6,7 @@ Use the user-chosen UserProfile.display_name / handle when set, otherwise fall
 back to an opaque, non-reversible id (user_<pk>).
 """
 import re
+import unicodedata
 
 HANDLE_RE = re.compile(r'^[a-z0-9_]{3,30}$')
 
@@ -63,6 +64,27 @@ def public_handle(user):
     if profile and profile.handle:
         return f'@{profile.handle}'
     return f'@user{user.pk}'
+
+
+# Characters that render as nothing even though str.strip() keeps them:
+# Unicode format controls (Cf: zero-width space/joiners, BOM, bidi marks),
+# other controls (Cc) and the Hangul/half-width/Braille blank fillers.
+_INVISIBLE_CATEGORIES = frozenset({'Cf', 'Cc'})
+_INVISIBLE_FILLERS = frozenset('\u115f\u1160\u3164\uffa0\u2800')
+
+
+def has_visible_text(value):
+    """True when ``value`` contains at least one character that renders.
+
+    A display name made only of whitespace or invisible characters (e.g.
+    U+200B zero-width spaces) shows as a blank identity (QA-018).
+    """
+    return any(
+        not ch.isspace()
+        and ch not in _INVISIBLE_FILLERS
+        and unicodedata.category(ch) not in _INVISIBLE_CATEGORIES
+        for ch in str(value or '')
+    )
 
 
 def normalize_handle(value):

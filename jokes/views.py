@@ -69,6 +69,7 @@ from .discovery import (
     servable_jokes,
 )
 from .identity import (
+    has_visible_text,
     is_reserved_handle,
     is_valid_handle,
     normalize_handle,
@@ -2493,8 +2494,9 @@ class UserProfileView(APIView):
             raw_name = str(request.data['display_name'] or '')
             name = raw_name.strip()
             # "" (or null) still clears the name -> the public fallback; a
-            # whitespace-only name would render as a blank identity (QA-018).
-            if raw_name and not name:
+            # name of only whitespace or invisible characters (zero-width
+            # spaces, fillers) would render as a blank identity (QA-018).
+            if raw_name and not has_visible_text(name):
                 return Response(
                     {'display_name': ["Display name can't be blank."]},
                     status=status.HTTP_400_BAD_REQUEST,

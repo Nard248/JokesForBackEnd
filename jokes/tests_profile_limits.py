@@ -49,6 +49,23 @@ class ProfileLengthLimitTests(APITestCase):
         self.user.profile.refresh_from_db()
         self.assertEqual(self.user.profile.display_name, 'Original')
 
+    def test_invisible_only_display_name_is_rejected_and_kept(self):
+        """Zero-width spaces, BOM, bidi marks and fillers render as a blank name."""
+        for value in ('\u200b\u200b', '\u200b \u200d', '\ufeff', '\u200e\u200f', '\u3164', '\u2800'):
+            with self.subTest(value=ascii(value)):
+                resp = self._patch(display_name=value)
+                self.assertEqual(resp.status_code, 400, resp.content)
+                self.assertEqual(resp.data['display_name'], ["Display name can't be blank."])
+                self.user.profile.refresh_from_db()
+                self.assertEqual(self.user.profile.display_name, 'Original')
+
+    def test_names_with_visible_text_and_joiners_are_accepted(self):
+        for value in ('Ann\u200bLee', '\U0001F468\u200d\U0001F373', 'Արամ'):
+            with self.subTest(value=ascii(value)):
+                resp = self._patch(display_name=value)
+                self.assertEqual(resp.status_code, 200, resp.content)
+                self.assertEqual(resp.data['display_name'], value)
+
     def test_bio_over_500_is_rejected_and_kept(self):
         self.assertEqual(self._patch(bio='b' * 500).status_code, 200)
         self._patch(bio='Original bio')
