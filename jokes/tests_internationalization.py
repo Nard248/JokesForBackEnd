@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.apps import apps
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -25,6 +25,8 @@ from jokes.models import (
 )
 
 
+# Exercises multilingual serving: run with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class InternationalDiscoveryTests(APITestCase):
     @classmethod
     def setUpTestData(cls):
@@ -220,6 +222,8 @@ class InternationalDiscoveryTests(APITestCase):
         self.assertEqual(country_languages['FR'], ['fr'])
 
 
+# Exercises multilingual serving: run with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class DiscoveryLanguageDefaultTests(APITestCase):
     """Clients that send no language selector are served the viewer's language."""
 

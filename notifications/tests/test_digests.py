@@ -298,7 +298,10 @@ class UnsubscribeLinkInDigestTests(TestCase):
         msg = next(m for m in mail.outbox if m.to == ['unsub-reader@example.com'])
         self.assertIn('/api/v1/email/unsubscribe/?token=', msg.body)
         token = msg.body.split('token=')[1].split()[0].strip()
-        data = load_unsubscribe_token(token)
+        # Verify at the frozen send time: the token has a 90-day max age, so
+        # checking it against the real clock turns this test into a time bomb.
+        with freeze_time(TODAY):
+            data = load_unsubscribe_token(token)
         self.assertEqual(data['uid'], reader.pk)
         self.assertEqual(data['type'], 'digest')
 
@@ -315,7 +318,10 @@ class UnsubscribeLinkInDigestTests(TestCase):
         msg = next(m for m in mail.outbox if m.to == ['unsub-creator@example.com'])
         self.assertIn('/api/v1/email/unsubscribe/?token=', msg.body)
         token = msg.body.split('token=')[1].split()[0].strip()
-        data = load_unsubscribe_token(token)
+        # Verify at the frozen send time: the token has a 90-day max age, so
+        # checking it against the real clock turns this test into a time bomb.
+        with freeze_time(TODAY):
+            data = load_unsubscribe_token(token)
         self.assertEqual(data['uid'], creator.pk)
         self.assertEqual(data['type'], 'milestone')
 

@@ -117,6 +117,22 @@ class FormationTests(CommunityFixture):
         self.assertIsNone(rows['space']['members'])
         self.assertIsNone(data['stats']['members'])
 
+    def test_joke_count_counts_served_content_languages_only(self):
+        # D-01: under the English-only switch a French joke on the theme is never
+        # served, so the directory and the detail page must not count it either.
+        french = Language.objects.get_or_create(code='fr', defaults={'name': 'French'})[0]
+        foreign = self.joke('espace', self.space)
+        Joke.objects.filter(pk=foreign.pk).update(language=french)
+        with override_settings(CONTENT_LANGUAGES='en'):
+            cache.clear()
+            rows, _ = self.directory()
+            self.assertEqual(rows['space']['joke_count'], 3)
+            self.assertEqual(self.client.get('/api/v1/communities/space/').data['community']['joke_count'], 3)
+        with override_settings(CONTENT_LANGUAGES='all'):
+            cache.clear()
+            rows, _ = self.directory()
+            self.assertEqual(rows['space']['joke_count'], 4)
+
     def test_non_consenting_and_minor_signals_never_count(self):
         for i in range(3):
             self.enjoy(self.person(f'fan{i}'), self.space_jokes[:2])
@@ -345,6 +361,8 @@ class ViewerTests(CommunityFixture):
         self.assertEqual(self.client.get('/api/v1/communities/office-life/').status_code, 404)
 
 
+# Exercises multilingual serving: run with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class DetailTests(CommunityFixture):
     def test_detail_lists_visible_trending_jokes_and_respects_tiers(self):
         mature = self.joke('mature space', self.space, tier='tier_2')

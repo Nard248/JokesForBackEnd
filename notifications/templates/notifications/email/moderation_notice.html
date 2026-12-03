@@ -1,0 +1,13 @@
+{% extends "notifications/email/base.html" %}
+{% block content %}
+  <p>We removed one of your jokes from JokesFor after reviewing reports about it.</p>
+  <p style="font-size:16px; color:#111; margin:20px 0; line-height:1.4;">&ldquo;{{ excerpt }}&rdquo;</p>
+  <p><strong>Reason:</strong> {{ reason }}</p>
+  <p>Statement of reasons: a JokesFor moderator reviewed the reports and decided this joke breaks our rules for the reason above. The decision was made by a person, not by an automated system.</p>
+  <p>You can appeal until <strong>{{ appeal_deadline|date:"j F Y"|default:appeal_deadline }}</strong> (14 days). Open your notifications on JokesFor, find this notice, and choose Appeal.</p>
+  <p><a href="{{ appeal_url }}" style="color:#6A1CF6; font-weight:600; text-decoration:none;">Open notifications to appeal &rarr;</a></p>
+  <p>Questions? Email <a href="mailto:{{ support_email|default:'support@jokesfor.net' }}" style="color:#6A1CF6;">{{ support_email|default:'support@jokesfor.net' }}</a>.</p>
+{% endblock %}
+{% block footer %}
+  You're getting this because a moderation decision affected your JokesFor account.
+{% endblock %}

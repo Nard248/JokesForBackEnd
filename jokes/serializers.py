@@ -10,12 +10,20 @@ from datetime import timedelta
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound
 
-from jokes.submission_rules import FORMAT_RULES, validate_per_format
+from jokes.content_languages import (
+    default_content_language,
+    international_enabled,
+    reader_language_q,
+)
+from jokes.provenance import is_ai_generated
+from jokes.submission_rules import FORMAT_RULES, validate_draft_lengths, validate_per_format
 
+from .identity import public_display_name, public_handle
 from .managers import live_joke_q
 from .models import (
     AgeRating,
@@ -58,6 +66,27 @@ APPEAL_WINDOW = timedelta(days=14)
 # whichever path actually catches it).
 DUPLICATE_JOKE_APPEAL_MSG = 'An appeal is already pending for this joke.'
 DUPLICATE_SUBMISSION_APPEAL_MSG = 'An appeal is already pending for this submission.'
+
+# Cultural fields blanked while fewer than two content languages are enabled
+# (English-only MVP, D-01). The keys stay in the payload so the contract does
+# not change; only their values go empty.
+CULTURAL_FIELD_BLANKS = (
+    ('cultural_note', None),
+    ('origin_country', None),
+    ('countries', []),
+    ('culture_tags', []),
+)
+
+
+def blank_cultural_fields(data):
+    """Empty the country/culture fields of a serialized joke when the
+    international switch is off. Only keys already present are touched."""
+    if international_enabled():
+        return data
+    for key, empty in CULTURAL_FIELD_BLANKS:
+        if key in data:
+            data[key] = list(empty) if isinstance(empty, list) else empty
+    return data
 
 
 # =============================================================================
@@ -228,6 +257,17 @@ TEXT_ONLY_FORMATS = frozenset(
 )
 
 
+class JokeCreatorSerializer(serializers.Serializer):
+    """Public identity of a joke's attributed creator (schema only).
+
+    Built from ``jokes/identity.py`` so it can never carry an email address.
+    """
+
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    username = serializers.CharField()
+
+
 class JokeSerializer(serializers.ModelSerializer):
     """
     Full joke serializer with nested related models.
@@ -268,6 +308,15 @@ class JokeSerializer(serializers.ModelSerializer):
     # Always-present preview. See get_teaser.
     teaser = serializers.SerializerMethodField()
 
+    # Attributed creator's public identity; null for curated/legacy jokes.
+    # Lets a reader block the author of a joke (App Review 1.2). Not payoff,
+    # so the paywall strip in to_representation leaves it alone.
+    creator = serializers.SerializerMethodField()
+
+    # Derived AI-authorship label (D-18): ai_screened, or the "AI Generated"
+    # source. Additive; clients fall back to editorial_status when absent.
+    ai_generated = serializers.SerializerMethodField()
+
     # The paywall nulls all three of these in `to_representation` whenever a
     # joke's payoff is withheld. Without these declarations the schema inherits
     # the model's non-nullable types and advertises a contract the API breaks on
@@ -298,8 +347,10 @@ class JokeSerializer(serializers.ModelSerializer):
             'themes',       # alias of context_tags
             'categories',   # alias of tones
             'culture_tags', 'countries', 'origin_country', 'cultural_note', 'editorial_status',
+            'ai_generated',
             'share_image_url',
             'is_locked',
+            'creator',
             'created_at',
             'updated_at',
         ]
@@ -338,6 +389,10 @@ class JokeSerializer(serializers.ModelSerializer):
     def get_is_locked(self, obj) -> bool:
         return self._is_locked(obj)
 
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_ai_generated(self, obj):
+        return is_ai_generated(obj)
+
     def get_media(self, obj) -> list[dict]:
         """Media attachments in position order. LOCKED jokes get dimensions
         only — URLs are withheld SERVER-SIDE (spec §6.2): a client-side blur
@@ -370,6 +425,19 @@ class JokeSerializer(serializers.ModelSerializer):
             }
             for l in links
         ]
+
+    @extend_schema_field(JokeCreatorSerializer(allow_null=True))
+    def get_creator(self, obj):
+        """``{id, name, username}`` from the public identity helpers (chosen
+        display name / @handle, else opaque ``user_<pk>``) -- never email."""
+        if obj.creator_id is None:
+            return None
+        user = obj.creator
+        return {
+            'id': user.pk,
+            'name': public_display_name(user),
+            'username': public_handle(user),
+        }
 
     @extend_schema_field(serializers.CharField(allow_blank=True))
     def get_teaser(self, obj):
@@ -429,7 +497,7 @@ class JokeSerializer(serializers.ModelSerializer):
             data['lines'] = None
             data['text'] = None
             data['cultural_note'] = None
-        return data
+        return blank_cultural_fields(data)
 
 
 class JokeListSerializer(serializers.ModelSerializer):
@@ -448,7 +516,7 @@ class JokeListSerializer(serializers.ModelSerializer):
     age_rating = serializers.SlugRelatedField(slug_field='slug', read_only=True)
 
     # Card badges, same shapes as JokeSerializer: content language, where the
-    # joke comes from, and whether it is AI-authored (ai_screened).
+    # joke comes from, and whether it is AI-authored (ai_generated).
     language = LanguageSerializer(read_only=True)
     origin_country = OriginCountrySerializer(read_only=True, allow_null=True)
 
@@ -472,6 +540,9 @@ class JokeListSerializer(serializers.ModelSerializer):
     # Media attachments (Wave 1). Dims-only ALWAYS — see get_media().
     media = serializers.SerializerMethodField()
 
+    # Derived AI-authorship label (D-18), same rule as JokeSerializer.
+    ai_generated = serializers.SerializerMethodField()
+
     class Meta:
         model = Joke
         fields = [
@@ -484,9 +555,19 @@ class JokeListSerializer(serializers.ModelSerializer):
             'language',
             'origin_country',
             'editorial_status',
+            'ai_generated',
             'share_image_url',
             'media',
         ]
+
+    def to_representation(self, obj):
+        # English-only MVP (D-01): no origin-country badge while international
+        # discovery is switched off.
+        return blank_cultural_fields(super().to_representation(obj))
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_ai_generated(self, obj):
+        return is_ai_generated(obj)
 
     def get_text(self, obj):
         """Return text truncated to 100 characters."""
@@ -764,7 +845,10 @@ class SavedJokeCreateSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = SavedJoke
-        fields = ['joke', 'collection', 'note']
+        # `id` (read-only) lets a client unsave right after saving without
+        # waiting for a list refetch (WP-03 regression: a second tap was dropped).
+        fields = ['id', 'joke', 'collection', 'note']
+        read_only_fields = ['id']
 
     def validate_collection(self, value):
         """Validate collection belongs to the current user."""
@@ -902,6 +986,14 @@ class JokeSubmissionListSerializer(serializers.ModelSerializer):
     last_edited_at = serializers.DateTimeField(source='updated_at', read_only=True)
     likes = serializers.SerializerMethodField()
     media = serializers.SerializerMethodField()
+    # Takedown status of the published joke (additive, read-only). A takedown
+    # flips Joke.is_removed but leaves the submission at status='published',
+    # so without these the Studio told the author a removed joke was live.
+    published_joke_id = serializers.IntegerField(read_only=True, allow_null=True)
+    is_removed = serializers.SerializerMethodField()
+    removed_at = serializers.SerializerMethodField()
+    removal_reason = serializers.SerializerMethodField()
+    appeal_deadline = serializers.SerializerMethodField()
 
     class Meta:
         model = JokeSubmission
@@ -913,6 +1005,8 @@ class JokeSubmissionListSerializer(serializers.ModelSerializer):
             'themes',      # alias of context_tags
             'last_edited_at',
             'created_at', 'likes', 'rejection_reason', 'media',
+            'published_joke_id', 'is_removed', 'removed_at', 'removal_reason',
+            'appeal_deadline',
         ]
 
     def get_tones(self, obj) -> list[str]:
@@ -934,6 +1028,48 @@ class JokeSubmissionListSerializer(serializers.ModelSerializer):
         if obj.published_joke:
             return obj.published_joke.ratings.filter(rating=1).count()
         return None
+
+    def _removed_joke(self, obj):
+        joke = obj.published_joke if obj.published_joke_id else None
+        return joke if joke is not None and joke.is_removed else None
+
+    def get_is_removed(self, obj) -> bool:
+        return self._removed_joke(obj) is not None
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_removed_at(self, obj):
+        joke = self._removed_joke(obj)
+        if joke is None or joke.removed_at is None:
+            return None
+        return serializers.DateTimeField().to_representation(joke.removed_at)
+
+    def get_removal_reason(self, obj) -> str | None:
+        # The statement-of-reasons slug the author already received in the
+        # takedown notice (inbox `joke_removed` data.reason). Never moderator
+        # notes or the reporters' free-text descriptions.
+        joke = self._removed_joke(obj)
+        if joke is None:
+            return None
+        from inbox.models import Notification
+        data = (
+            Notification.objects.filter(
+                recipient_id=obj.user_id, verb='joke_removed', joke_id=joke.pk,
+            )
+            .order_by('-created_at')
+            .values_list('data', flat=True)
+            .first()
+        )
+        reason = (data or {}).get('reason') if isinstance(data, dict) else None
+        return reason if isinstance(reason, str) and reason else None
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_appeal_deadline(self, obj):
+        # Same window AppealCreateSerializer enforces. A removal with no
+        # removed_at (not made through the takedown action) is not appealable.
+        joke = self._removed_joke(obj)
+        if joke is None or joke.removed_at is None:
+            return None
+        return serializers.DateTimeField().to_representation(joke.removed_at + APPEAL_WINDOW)
 
     def get_media(self, obj) -> list[dict]:
         # A published-then-taken-down joke keeps its JokeSubmissionMedia links,
@@ -1010,10 +1146,14 @@ class JokeSubmissionCreateSerializer(serializers.ModelSerializer):
         if 'themes' in validated:
             validated['context_tags'] = validated.pop('themes')
         # `language` is advertised as optional but the column is NOT NULL, so
-        # omitting it used to reach the database and 500. Preserve the legacy
-        # English default on creation; partial edits keep the existing language.
+        # omitting it used to reach the database and 500. Fall back to the
+        # default content language (English unless switched off, D-01) on
+        # creation; partial edits keep the existing language.
         if not validated.get('language') and self.instance is None:
-            validated['language'] = Language.objects.filter(code='en').first()
+            validated['language'] = (
+                Language.objects.filter(code=default_content_language()).first()
+                or Language.objects.filter(code='en').first()
+            )
         return validated
 
     def validate(self, data):
@@ -1074,6 +1214,12 @@ class JokeSubmissionCreateSerializer(serializers.ModelSerializer):
         # enforced later, at submit (JokeDraftSubmitView), and on normal CREATE.
         if not self.context.get('skip_format_validation'):
             errors = validate_per_format(fmt.slug, attrs)
+            if errors:
+                raise serializers.ValidationError(errors)
+        else:
+            # Autosave: only the incoming fields are capped, so an older draft
+            # that is already over a cap can still save its other fields.
+            errors = validate_draft_lengths({f: data[f] for f in ('text', 'setup', 'punchline') if f in data})
             if errors:
                 raise serializers.ValidationError(errors)
 
@@ -1466,8 +1612,10 @@ class JokePackListSerializer(serializers.ModelSerializer):
         if request and any(discovery_selectors(request.query_params).values()):
             return obj.entries.filter(
                 joke_id__in=discovery_pool(request, default_language=False).values('pk'),
-            ).count()
-        return obj.entries.filter(live_joke_q('joke__')).count()
+            ).filter(reader_language_q('joke__')).count()
+        # Count only entries in a served content language (D-01), so a pack
+        # card never promises jokes the pack page will not show.
+        return obj.entries.filter(live_joke_q('joke__'), reader_language_q('joke__')).count()
 
     def get_user_progress(self, obj) -> dict | None:
         request = self.context.get('request')

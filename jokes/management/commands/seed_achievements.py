@@ -14,7 +14,7 @@ ACHIEVEMENTS = [
     {
         'slug': 'collector_10',
         'title': 'Joke Collector',
-        'description': 'Saved 10 jokes to your library',
+        'description': 'Saved 10 jokes',
         'icon': 'library',
         'criteria_type': 'save_count',
         'criteria_value': 10,
@@ -22,7 +22,7 @@ ACHIEVEMENTS = [
     {
         'slug': 'collector_50',
         'title': 'Joke Hoarder',
-        'description': 'Saved 50 jokes to your library',
+        'description': 'Saved 50 jokes',
         'icon': 'archive',
         'criteria_type': 'save_count',
         'criteria_value': 50,

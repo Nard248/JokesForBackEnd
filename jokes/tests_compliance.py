@@ -109,7 +109,7 @@ class UserProfileAgeHelperTests(TestCase):
 
 REG_URL = '/api/v1/auth/registration/'
 
-UNDER_13_ERROR = 'You must be at least 13 years old to use Jokes For.'
+UNDER_13_ERROR = 'You must be at least 13 years old to use JokesFor.'
 
 
 @override_settings(EMAIL_VERIFICATION_REQUIRED=False)

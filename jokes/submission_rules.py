@@ -1,7 +1,9 @@
 """Per-format validation rules for creator joke submissions.
 
 Single source of truth for which fields are required, forbidden, or
-constrained per joke format. Consumed by JokeSubmissionCreateSerializer
+constrained per joke format. Text limits (D-14) are counted in Unicode code
+points (Python ``len``), so Armenian, Cyrillic and emoji count one per
+character, and are published through ``/formats/`` as ``max_*_chars``. Consumed by JokeSubmissionCreateSerializer
 (for write-time validation) and FormatSerializer (for read-time schema
 disclosure to the creator editor).
 """
@@ -10,10 +12,17 @@ FORMAT_RULES = {
     'oneliner': {
         'required':  ['text'],
         'forbidden': ['setup', 'punchline', 'lines'],
+        'constraints': {
+            'max_text_chars': 280,
+        },
     },
     'setup': {
         'required':  ['setup', 'punchline'],
         'forbidden': ['text', 'lines'],
+        'constraints': {
+            'max_setup_chars': 500,
+            'max_punchline_chars': 500,
+        },
     },
     'knock': {
         'required':  ['lines'],
@@ -29,21 +38,30 @@ FORMAT_RULES = {
         'forbidden': ['setup', 'punchline', 'lines'],
         'constraints': {
             'min_text_words': 30,
+            'max_text_chars': 4000,
         },
     },
     'anti': {
         'required':  ['setup', 'punchline'],
         'forbidden': ['text', 'lines'],
+        'constraints': {
+            'max_setup_chars': 500,
+            'max_punchline_chars': 500,
+        },
     },
     'observ': {
         'required':  ['text'],
         'forbidden': ['setup', 'punchline', 'lines'],
+        'constraints': {
+            'max_text_chars': 2000,
+        },
     },
     'image': {
         'required':  ['setup', 'media'],
         'forbidden': ['punchline', 'lines'],
         'constraints': {
             'media_kind': 'image',
+            'max_setup_chars': 500,
             'min_media': 1,
             'max_media': 6,
         },
@@ -53,6 +71,7 @@ FORMAT_RULES = {
         'forbidden': ['punchline', 'lines'],
         'constraints': {
             'media_kind': 'video',
+            'max_setup_chars': 500,
             'min_media': 1,
             'max_media': 1,
             'max_duration_ms': 60000,
@@ -63,12 +82,42 @@ FORMAT_RULES = {
         'forbidden': ['punchline', 'lines'],
         'constraints': {
             'media_kind': 'audio',
+            'max_setup_chars': 500,
             'min_media': 1,
             'max_media': 1,
             'max_duration_ms': 60000,
         },
     },
 }
+
+
+# Draft autosave skips the per-format rules (an unfinished draft must persist),
+# but never stores more than these: the longest any format accepts at submit.
+DRAFT_MAX_CHARS = {
+    'text': 4000,
+    'setup': 500,
+    'punchline': 500,
+}
+
+MAX_CHARS_KEYS = (
+    ('text', 'max_text_chars'),
+    ('setup', 'max_setup_chars'),
+    ('punchline', 'max_punchline_chars'),
+)
+
+
+def too_long_message(limit, length):
+    return f'Must be {limit:,} characters or fewer (currently {length:,}). Shorten it and try again.'
+
+
+def validate_draft_lengths(attrs):
+    """Hard caps for draft autosave. Only checks the fields present in ``attrs``."""
+    errors = {}
+    for field, limit in DRAFT_MAX_CHARS.items():
+        value = attrs.get(field)
+        if isinstance(value, str) and len(value) > limit:
+            errors[field] = too_long_message(limit, len(value))
+    return errors
 
 
 def _is_blank(value):
@@ -140,6 +189,13 @@ def validate_per_format(format_slug, attrs):
                                 "character limit."
                             )
                             break
+
+    for field, key in MAX_CHARS_KEYS:
+        limit = constraints.get(key)
+        value = attrs.get(field)
+        if (limit is not None and field not in errors and isinstance(value, str)
+                and len(value) > limit):
+            errors[field] = too_long_message(limit, len(value))
 
     if 'min_text_words' in constraints and 'text' not in errors:
         text = attrs.get('text') or ''

@@ -10,6 +10,9 @@ from rest_framework import serializers
 
 User = get_user_model()
 
+# A date of birth more than this many years ago is rejected as a typo.
+MAX_PLAUSIBLE_AGE_YEARS = 120
+
 
 class JokesForUserDetailsSerializer(UserDetailsSerializer):
     """
@@ -64,8 +67,12 @@ class EmailOnlyRegisterSerializer(serializers.Serializer):
         )
         if years < 13:
             raise serializers.ValidationError(
-                'You must be at least 13 years old to use Jokes For.'
+                'You must be at least 13 years old to use JokesFor.'
             )
+        # Plausibility bound only (typos such as 1880): the age calculation
+        # and the under-13 rejection above are unchanged.
+        if years > MAX_PLAUSIBLE_AGE_YEARS:
+            raise serializers.ValidationError('Enter a real date of birth.')
         return value
 
     def validate(self, data):

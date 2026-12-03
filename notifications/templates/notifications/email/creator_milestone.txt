@@ -5,7 +5,8 @@ Your jokes are making people laugh.
 See your jokes: {{ profile_url }}
 
 ---
-You're getting this because you're subscribed to Jokes For creator milestone emails.
+You're getting this because you're subscribed to JokesFor creator milestone emails.
 Unsubscribe: {{ unsubscribe_url }}
-
-Jokes For - [COMPANY POSTAL ADDRESS]
+{% if postal_address %}
+JokesFor - {{ postal_address }}
+{% endif %}

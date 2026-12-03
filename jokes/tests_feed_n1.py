@@ -17,7 +17,7 @@ from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from jokes.models import (
@@ -129,6 +129,9 @@ class JokeFeedN1RegressionTests(TestCase):
         self.assertEqual(len(resp1.data['results']), PAGE_SIZE)
         self.assertEqual(len(resp2.data['results']), PAGE_SIZE)
 
+    # countries / culture_tags are blanked under the default English-only switch
+    # (D-01); this checks eager loading keeps them, so enable every language.
+    @override_settings(CONTENT_LANGUAGES='all')
     def test_feed_list_preserves_nested_data(self):
         """Correctness: eager loading must not drop or alter data. Walk
         both pages (10 + 10 = all 20 seeded jokes) and check every joke's

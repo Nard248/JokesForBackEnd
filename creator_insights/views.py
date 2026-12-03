@@ -12,6 +12,7 @@ from creator_insights.permissions import IsCreator
 from creator_insights.serializers import CreatorInsightsSerializer, CreatorProfileSerializer
 from creator_insights.services import build_creator_insights, build_creator_profile
 from creator_insights.throttles import CreatorInsightsThrottle
+from jokes.content_languages import reader_language_q
 from jokes.serializers import JokeListSerializer
 from jokes.serving import allowed_tiers
 
@@ -70,10 +71,11 @@ class CreatorProfileView(APIView):
         if data is None:
             raise NotFound('Creator not found or has no published jokes.')
 
-        # Paginate + serialize the tier-filtered jokes for the viewer.
+        # Paginate + serialize the tier-filtered jokes for the viewer; jokes in
+        # a content language switched off for readers are not listed.
         paginator = PageNumberPagination()
         paginator.page_size = 10
-        jokes = jokes.select_related(
+        jokes = jokes.filter(reader_language_q()).select_related(
             'format', 'age_rating', 'language', 'origin_country',
         ).prefetch_related('tones', 'media__asset')
         page = paginator.paginate_queryset(jokes, request, view=self)

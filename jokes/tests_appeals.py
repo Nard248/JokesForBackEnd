@@ -197,6 +197,53 @@ class RejectionNoticeTests(TestCase):
         )
         self.assertEqual(notice.data.get('submission_id'), sub.pk)
 
+    def test_rejection_notice_names_the_submission(self):
+        # SWARM-019: several rejections must be told apart in the inbox.
+        sub = _make_submission(self.user, self.fmt, self.age, self.lang, status='pending')
+        sub.text = 'My calendar asked for a break.\n  It said   it had too many dates, ' + 'x' * 80
+        sub.save()
+        sub.status = 'rejected'
+        sub.rejection_reason = 'Too similar'
+        sub.save()
+        preview = self._rejected_notices().get().data.get('preview')
+        self.assertTrue(preview.startswith('My calendar asked for a break. It said it had'))
+        self.assertLessEqual(len(preview), 60)
+        self.assertTrue(preview.endswith('…'))
+
+    def test_rejection_notice_preview_falls_back_to_setup_then_lines(self):
+        sub = _make_submission(self.user, self.fmt, self.age, self.lang, status='pending')
+        sub.text = ''
+        sub.setup = 'Why did the scarecrow win?'
+        sub.status = 'rejected'
+        sub.save()
+        self.assertEqual(self._rejected_notices().get().data.get('preview'), 'Why did the scarecrow win?')
+        sub2 = _make_submission(self.user, self.fmt, self.age, self.lang, status='pending')
+        sub2.text = ''
+        sub2.lines = ['', 'Knock knock.', "Who's there?"]
+        sub2.status = 'rejected'
+        sub2.save()
+        notice = self._rejected_notices().get(data__submission_id=sub2.pk)
+        self.assertEqual(notice.data.get('preview'), 'Knock knock.')
+
+    def test_inbox_fills_the_preview_for_older_rejection_notices(self):
+        sub = _make_submission(self.user, self.fmt, self.age, self.lang, status='pending')
+        # A notice filed before notices carried `preview`.
+        notify(self.user, 'joke_rejected', submission_id=sub.pk, rejection_reason='Old')
+        other = make_user('someone-else@example.com')
+        foreign = _make_submission(other, self.fmt, self.age, self.lang, status='pending')
+        notify(self.user, 'joke_rejected', submission_id=foreign.pk, rejection_reason='Forged')
+        client = APIClient()
+        client.force_authenticate(self.user)
+        resp = client.get('/api/v1/notifications/')
+        self.assertEqual(resp.status_code, 200)
+        by_sub = {r['data']['submission_id']: r['data'] for r in resp.json()['results']}
+        self.assertEqual(by_sub[sub.pk]['preview'], 'Test submission')
+        # Never another user's text, even if a notice pointed at it.
+        self.assertNotIn('preview', by_sub[foreign.pk])
+        # Read-only: the stored notice is unchanged.
+        stored = Notification.objects.get(recipient=self.user, data__submission_id=sub.pk)
+        self.assertNotIn('preview', stored.data)
+
     def test_saving_again_while_rejected_does_not_duplicate(self):
         sub = _make_submission(self.user, self.fmt, self.age, self.lang, status='draft')
         sub.status = 'rejected'

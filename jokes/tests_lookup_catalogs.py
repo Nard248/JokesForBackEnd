@@ -6,6 +6,7 @@ They inherited the feed's PAGE_SIZE=10 with no page_size_query_param, so any
 catalogue over ten rows was silently truncated and the remainder became
 unreachable in the UI -- the client fetches page 1 only.
 """
+from django.test import override_settings
 from rest_framework.test import APITestCase
 
 from jokes.models import AgeRating, ContextTag, CultureTag, Format, Language, Tone
@@ -21,6 +22,8 @@ _CATALOGUES = [
 ]
 
 
+# The language and culture catalogues are only complete with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class LookupCatalogueCompletenessTests(APITestCase):
     @classmethod
     def setUpTestData(cls):
@@ -53,6 +56,8 @@ class LookupCatalogueCompletenessTests(APITestCase):
         self.assertEqual(len(slugs), ContextTag.objects.count())
 
 
+# The language and culture catalogues are only complete with every content language enabled (D-01).
+@override_settings(CONTENT_LANGUAGES='all')
 class FreshDatabaseCataloguesTests(APITestCase):
     """The E2E contract spec asserts every catalogue is non-empty on a database
     that has only been migrated (plus ``seed_e2e``, which adds no taxonomy).

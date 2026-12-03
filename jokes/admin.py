@@ -1,9 +1,14 @@
+import logging
 from collections import Counter
 from datetime import timedelta
 
-from django.contrib import admin
+from django import forms
+from django.conf import settings
+from django.contrib import admin, messages
+from django.contrib.admin import helpers
 from django.db import transaction
 from django.db.models import Case, IntegerField, Value, When
+from django.template.response import TemplateResponse
 from django.utils import timezone
 from django.utils.html import format_html
 
@@ -49,6 +54,8 @@ from .models import (
 )
 from .publication import blank_share_cards, visibility_changed
 from .serving import TIER_1, TIER_2, content_tier_for_age_rating
+
+logger = logging.getLogger(__name__)
 
 # 36h/48h SLA clock values (spec verbatim) — shared by AppealAdmin's
 # hours_open red flag and the "overdue" list filter.
@@ -173,14 +180,19 @@ class JokeAdmin(admin.ModelAdmin):
         )
         now = timezone.now()
         with transaction.atomic():
-            raised = Joke.all_objects.filter(pk__in=mature_ids, content_tier=TIER_1).update(
-                content_tier=TIER_2, updated_at=now,
-            )
+            to_raise = Joke.all_objects.filter(pk__in=mature_ids, content_tier=TIER_1)
+            # Captured before the update: once raised they no longer match.
+            raised_with_card = list(to_raise.exclude(share_image=''))
+            raised = to_raise.update(content_tier=TIER_2, updated_at=now)
             moved = Joke.all_objects.filter(pk__in=ids).update(editorial_status=status, updated_at=now)
             failed_cards = []
             if status not in PUBLISHED_EDITORIAL_STATUSES:
                 # Unpublished: its share card must not keep serving at its guessable path.
                 failed_cards = blank_share_cards(Joke.all_objects.filter(pk__in=ids))
+            elif raised_with_card:
+                # Raised to tier_2 by a bulk update (bypasses save()): its card
+                # is a public PNG of now-mature text, so blank it (D-23).
+                failed_cards = blank_share_cards(raised_with_card)
             if moved or raised:
                 visibility_changed()
             for pk in ids:
@@ -198,7 +210,7 @@ class JokeAdmin(admin.ModelAdmin):
         self.message_user(request, message)
         if failed_cards:
             self.message_user(
-                request, f'Share card delete FAILED for joke(s) {failed_cards}; retry Hold.', level='WARNING',
+                request, f'Share card delete FAILED for joke(s) {failed_cards}; retry the action.', level='WARNING',
             )
         return ids
 
@@ -362,20 +374,70 @@ class FavoriteAdmin(admin.ModelAdmin):
     joke_preview.short_description = 'Joke'
 
 
+REJECTION_REASON_REQUIRED = (
+    'Give a reason: the author sees it in their rejection notice '
+    '(statement of reasons) and can appeal against it.'
+)
+SUBMISSION_PREVIEW_CHARS = 120
+
+
+class JokeSubmissionAdminForm(forms.ModelForm):
+    """Change-form validation only (no schema change): a rejection must carry
+    a reason, because the author's notice and appeal right are built on it.
+    No Meta: ModelAdmin.get_form() binds the model and the admin's fields."""
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get('status') == 'rejected':
+            reason = (cleaned.get('rejection_reason') or '').strip()
+            if not reason:
+                self.add_error('rejection_reason', REJECTION_REASON_REQUIRED)
+            else:
+                cleaned['rejection_reason'] = reason
+        return cleaned
+
+
+class RejectSubmissionsForm(forms.Form):
+    """Intermediate form of the 'Reject selected' bulk action."""
+
+    rejection_reason = forms.CharField(
+        label='Reason for rejection',
+        help_text='Sent to every selected author in their rejection notice.',
+        widget=forms.Textarea(attrs={'rows': 4, 'cols': 80}),
+        error_messages={'required': REJECTION_REASON_REQUIRED},
+    )
+
+
 @admin.register(JokeSubmission)
 class JokeSubmissionAdmin(admin.ModelAdmin):
-    list_display = ['user', 'text_preview', 'media_preview', 'safesearch_flags',
-                    'format', 'status', 'updated_at']
+    form = JokeSubmissionAdminForm
+    list_display = ['submitter', 'content_cell', 'media_preview', 'safesearch_flags',
+                    'format', 'language', 'age_rating', 'status', 'updated_at']
+    list_select_related = ['user', 'format', 'language', 'age_rating']
     list_filter = ['status', 'format', 'age_rating']
     search_fields = ['user__email', 'text', 'setup', 'punchline']
     filter_horizontal = ['tones', 'context_tags', 'culture_tags', 'countries']
     readonly_fields = ['created_at', 'updated_at']
     raw_id_fields = ['published_joke']
-    actions = ['approve_and_publish']
+    actions = ['approve_and_publish', 'reject_selected']
+
+    # An e-mail address, or a pasted URL / key mash in a joke, has no break
+    # opportunity, so each column sized itself to its longest unbroken string
+    # (User ~300px, Content up to ~870px) and pushed the table past the 1440px
+    # changelist. `overflow-wrap: anywhere` lets those columns shrink and wrap.
+    @admin.display(description='User', ordering='user__email')
+    def submitter(self, obj):
+        return format_html('<span style="overflow-wrap:anywhere">{}</span>', obj.user)
+
+    @admin.display(description='Content')
+    def content_cell(self, obj):
+        return format_html('<span style="overflow-wrap:anywhere">{}</span>', self.text_preview(obj))
 
     def text_preview(self, obj):
         text = obj.text or obj.setup or (obj.lines[0] if obj.lines else '')
-        return text[:50] + '...' if len(text) > 50 else text
+        if len(text) > SUBMISSION_PREVIEW_CHARS:
+            return text[:SUBMISSION_PREVIEW_CHARS] + '...'
+        return text
     text_preview.short_description = 'Content'
 
     def media_preview(self, obj):
@@ -489,6 +551,60 @@ class JokeSubmissionAdmin(admin.ModelAdmin):
             f'{non_pending} not in pending status were ignored.',
         )
 
+    @admin.action(description='Reject selected submissions (reason required)')
+    def reject_selected(self, request, queryset):
+        """Bulk reject with one required reason. Pending submissions only;
+        published jokes are taken down via ContentReportAdmin.take_down_joke.
+        Each rejection is a full save(), the same path as a single rejection
+        in the change form, so the jokes.signals receiver sends each author a
+        'joke_rejected' notice carrying the reason."""
+        pending = queryset.filter(status='pending')
+        non_pending = queryset.exclude(status='pending').count()
+        if not pending.exists():
+            self.message_user(
+                request,
+                'None of the selected submissions is pending review; nothing '
+                'was rejected. Published jokes are removed with the takedown '
+                'action on content reports.',
+                level=messages.WARNING,
+            )
+            return None
+        if 'apply' in request.POST:
+            form = RejectSubmissionsForm(request.POST)
+            if form.is_valid():
+                reason = form.cleaned_data['rejection_reason'].strip()
+                rejected = 0
+                for submission in pending:
+                    with transaction.atomic():
+                        submission.status = 'rejected'
+                        submission.rejection_reason = reason
+                        submission.save(
+                            update_fields=['status', 'rejection_reason', 'updated_at'],
+                        )
+                    rejected += 1
+                self.message_user(
+                    request,
+                    f'Rejected {rejected} submission(s); '
+                    f'{non_pending} not in pending status were ignored.',
+                )
+                return None
+        else:
+            form = RejectSubmissionsForm()
+        context = {
+            **self.admin_site.each_context(request),
+            'title': 'Reject selected submissions',
+            'opts': self.model._meta,
+            'form': form,
+            'pending': pending.select_related('user'),
+            'non_pending': non_pending,
+            'selected_ids': queryset.values_list('pk', flat=True),
+            'action_checkbox_name': helpers.ACTION_CHECKBOX_NAME,
+            'preview_chars': SUBMISSION_PREVIEW_CHARS,
+        }
+        return TemplateResponse(
+            request, 'admin/jokes/jokesubmission/reject_selected.html', context,
+        )
+
 
 @admin.register(Achievement)
 class AchievementAdmin(admin.ModelAdmin):
@@ -502,6 +618,43 @@ class UserAchievementAdmin(admin.ModelAdmin):
     search_fields = ['user__email', 'achievement__title']
     raw_id_fields = ['user']
     readonly_fields = ['unlocked_at']
+
+
+TAKEDOWN_EXCERPT_MAX = 80
+
+
+def _takedown_excerpt(joke):
+    """At most 80 code points of the joke's setup (or text), on one line."""
+    raw = ' '.join((joke.setup or joke.text or '').split())
+    if len(raw) <= TAKEDOWN_EXCERPT_MAX:
+        return raw
+    return raw[:TAKEDOWN_EXCERPT_MAX - 1].rstrip() + '\u2026'
+
+
+def _send_takedown_email(joke, reason_code, appeal_deadline_at):
+    """Email the author the takedown's statement of reasons (D-21).
+
+    Fails open: a failure never undoes the takedown; it is logged as
+    `moderation_notice_email_failed`. Authors without a verified email
+    (inactive == unverified in this app) are skipped.
+    """
+    author = joke.creator
+    if author is None or not author.email or not author.is_active:
+        return
+    try:
+        from notifications.service import send_email
+        send_email(
+            author.email, 'moderation_notice',
+            {
+                'excerpt': _takedown_excerpt(joke),
+                'reason': dict(ContentReport.REASON_CHOICES).get(reason_code, reason_code),
+                'appeal_deadline': appeal_deadline_at,
+                'appeal_url': settings.FRONTEND_URL.rstrip('/') + '/notifications',
+            },
+            user=author,
+        )
+    except Exception:
+        logger.warning('moderation_notice_email_failed', extra={'joke_id': joke.pk})
 
 
 @admin.register(ContentReport)
@@ -585,10 +738,13 @@ class ContentReportAdmin(admin.ModelAdmin):
                 + ' — the old card may still be served; retry the takedown for this joke.',
                 level='WARNING',
             )
-        appeal_deadline = (now + timedelta(days=14)).isoformat()
+        appeal_deadline_at = now + timedelta(days=14)
+        appeal_deadline = appeal_deadline_at.isoformat()
+        top_reasons = {}
         for jk in to_remove:
             reasons = reasons_by_joke.get(jk.pk)
             top_reason = Counter(reasons).most_common(1)[0][0] if reasons else 'other'
+            top_reasons[jk.pk] = top_reason
             notify(
                 jk.creator, 'joke_removed', joke=jk,
                 reason=top_reason, appeal_deadline=appeal_deadline,
@@ -646,6 +802,12 @@ class ContentReportAdmin(admin.ModelAdmin):
         for jid in joke_ids:
             record_audit(request, 'content_takedown', outcome='success', actor=request.user,
                          target_type='joke', target_id=str(jid))
+        # DSA statement of reasons by email (D-21): the removal, notice,
+        # quarantine, audit and report resolution above are already done, so
+        # the email is strictly additive and fails open. One email per joke
+        # actually removed by this action, however many reports it had.
+        for jk in to_remove:
+            _send_takedown_email(jk, top_reasons[jk.pk], appeal_deadline_at)
         self.message_user(request, f'Removed {removed} joke(s) and resolved their reports.')
 
     @admin.action(description='Dismiss selected reports (no action on joke)')

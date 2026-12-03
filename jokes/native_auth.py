@@ -45,6 +45,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenViewBase
 
 from JokesForProject.auth_views import OrphanSafeRefreshMixin
+from JokesForProject.throttles import LoginEmailThrottle
 
 #: How long a native refresh token lives. The web default is 1 day, which in a
 #: daily-ritual product logs out anyone who skips a single day — a retention
@@ -100,7 +101,8 @@ class NativeLoginView(APIView):
 
     permission_classes = [AllowAny]
     authentication_classes = ()
-    throttle_classes = [ScopedRateThrottle]
+    # Per IP (native_login) and per email (login_email, D-15).
+    throttle_classes = [ScopedRateThrottle, LoginEmailThrottle]
     throttle_scope = 'native_login'
     serializer_class = NativeLoginRequestSerializer
 

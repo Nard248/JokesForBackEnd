@@ -33,7 +33,7 @@ from django.utils.safestring import mark_safe
 from django.utils.text import Truncator
 from django.views.decorators.http import require_GET
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import generics, mixins, status, viewsets
 from rest_framework.decorators import (
     action,
@@ -51,6 +51,13 @@ from JokesForProject.auth_views import CREDENTIAL_ENDPOINT_AUTHENTICATION
 from notifications.models import EmailMessageLog, EmailVerification
 
 from .achievements import evaluate_for as evaluate_achievements_for
+from .content_languages import (
+    enabled_languages,
+    international_enabled,
+    is_language_enabled,
+    reader_language_q,
+    without_switched_off_language_packs,
+)
 from .discovery import (
     ALL_LANGUAGES,
     DISCOVERY_PARAMETERS,
@@ -62,6 +69,8 @@ from .discovery import (
     servable_jokes,
 )
 from .identity import (
+    has_visible_text,
+    is_reserved_handle,
     is_valid_handle,
     normalize_handle,
     public_display_name,
@@ -112,6 +121,7 @@ from .models import (
     Vibe,
 )
 from .moderation import hidden_user_ids, visible_jokes
+from .pagination import ClientSizedPagination
 from .paywall import paywall_state
 from .recommendations import get_personalized_joke, get_recently_shown_joke_ids
 from .search import normalize_search_query
@@ -171,13 +181,14 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
     """
 
     serializer_class = JokeSerializer
+    pagination_class = ClientSizedPagination  # default 10; ?page_size= up to 100
 
     def get_queryset(self):
         """Optimized queryset with eager loading for nested serializer."""
         qs = Joke.objects.filter(
             content_tier__in=allowed_tiers(self.request)
         ).select_related(
-            'format', 'age_rating', 'language', 'source', 'origin_country'
+            'format', 'age_rating', 'language', 'source', 'origin_country', 'creator', 'creator__profile'
         ).prefetch_related('tones', 'context_tags', 'culture_tags', 'countries', 'media__asset')
         # Moderation: hide removed jokes (global) + blocked users' jokes (per-viewer).
         return visible_jokes(qs, self.request)
@@ -329,6 +340,17 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
         culture_tags_param = request.query_params.get('culture_tags', '').strip()
         language_code = request.query_params.get('language', '').strip()
         ordering = request.query_params.get('ordering', '').strip()
+        # CONTENT_LANGUAGES: a switched-off language reads as omitted (the
+        # reader gets the default language, not an empty page), and country /
+        # culture selectors mean nothing with fewer than two languages.
+        language_omitted = 'language' not in request.query_params or (
+            bool(language_code)
+            and language_code.lower() != ALL_LANGUAGES
+            and not is_language_enabled(language_code)
+        )
+        international = international_enabled()
+        if not international:
+            culture_tags_param = ''
 
         # Build filters dict
         filters = {}
@@ -342,15 +364,15 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
             filters['context_tags'] = [t.strip() for t in context_tags_param.split(',') if t.strip()]
         if culture_tags_param:
             filters['culture_tags'] = [t.strip() for t in culture_tags_param.split(',') if t.strip()]
-        if 'language' not in request.query_params:
+        if language_omitted:
             # A browse with no language selector is served in the viewer's
-            # default language; a text search spans every language.
+            # default language; a text search spans every (enabled) language.
             if not query_text:
                 filters['language'] = default_language_code(request)
         elif language_code and language_code.lower() != ALL_LANGUAGES:
             filters['language'] = language_code.lower()
         country_code = request.query_params.get('country', '').strip().upper()
-        if country_code:
+        if country_code and international:
             filters['country'] = country_code
 
         # Use JokeManager.search() for combined search and filtering
@@ -359,7 +381,7 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
             filters=filters if filters else None,
             ordering=ordering if ordering else None,
             allowed_tiers=allowed_tiers(request),
-        )
+        ).filter(reader_language_q())
 
         # Vibe filter (P2): resolves to the vibe's M2M filter recipe.
         # Applied AFTER search() so it composes with all other filters.
@@ -386,7 +408,7 @@ class JokeViewSet(viewsets.ReadOnlyModelViewSet):
         # language/source FKs; tones/context_tags/culture_tags/media__asset
         # M2M) each re-hit the DB once per joke on the page.
         queryset = queryset.select_related(
-            'format', 'age_rating', 'language', 'source', 'origin_country'
+            'format', 'age_rating', 'language', 'source', 'origin_country', 'creator', 'creator__profile'
         ).prefetch_related('tones', 'context_tags', 'culture_tags', 'countries', 'media__asset')
 
         # Paginate results
@@ -782,9 +804,16 @@ class ContextTagViewSet(viewsets.ReadOnlyModelViewSet):
 
 
 class LanguageViewSet(viewsets.ReadOnlyModelViewSet):
-    """Viewset for languages (ISO 639-1 codes)."""
+    """Viewset for languages (ISO 639-1 codes): only those served to readers
+    (``CONTENT_LANGUAGES``), so clients hide language choice with fewer than 2."""
     queryset = Language.objects.all().order_by('name')
     serializer_class = LanguageSerializer
+
+    def get_queryset(self):
+        codes = enabled_languages()
+        qs = super().get_queryset()
+        return qs if codes is None else qs.filter(code__in=codes)
+
     # Bounded reference table read once to populate client pickers -- never
     # paginated. Inheriting the feed's PAGE_SIZE=10 (with no
     # page_size_query_param) silently truncated the catalogue and made the
@@ -798,6 +827,10 @@ class CountryViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = CountrySerializer
     permission_classes = [AllowAny]
     pagination_class = None
+
+    def get_queryset(self):
+        # Country discovery is switched off with the international content.
+        return super().get_queryset() if international_enabled() else Country.objects.none()
 
 
 class DiscoveryLocalesView(APIView):
@@ -815,6 +848,11 @@ class CultureTagViewSet(viewsets.ReadOnlyModelViewSet):
     """Viewset for cultural context tags (American, British, universal)."""
     queryset = CultureTag.objects.all().order_by('name')
     serializer_class = CultureTagSerializer
+
+    def get_queryset(self):
+        # Cultural context is switched off with the international content.
+        return super().get_queryset() if international_enabled() else CultureTag.objects.none()
+
     # Bounded reference table read once to populate client pickers -- never
     # paginated. Inheriting the feed's PAGE_SIZE=10 (with no
     # page_size_query_param) silently truncated the catalogue and made the
@@ -1097,6 +1135,7 @@ class CollectionViewSet(viewsets.ModelViewSet):
         collection = self.get_object()
         saved_jokes = SavedJoke.objects.filter(
             live_joke_q('joke__'),  # taken-down/held jokes vanish (FK bypasses JokeManager)
+            reader_language_q('joke__'),
             collection=collection,
             joke__content_tier__in=allowed_tiers(request),
         ).select_related('joke', 'joke__origin_country', 'collection')
@@ -1142,6 +1181,20 @@ class CollectionViewSet(viewsets.ModelViewSet):
         return Response({'results': results})
 
 
+def visible_saved_jokes(request):
+    """The caller's saves that the Saved list shows: live, in an enabled content
+    language and within the viewer's tiers. Profile and taste-profile "saved"
+    counts use this too, so every screen reports the same number."""
+    return SavedJoke.objects.filter(
+        live_joke_q('joke__'),
+        reader_language_q('joke__'),
+        user=request.user,
+        # A save outlives the viewer's tier (show_mature switched off, a
+        # tier_2 row saved before the gate): never serialize it back.
+        joke__content_tier__in=allowed_tiers(request),
+    )
+
+
 class SavedJokeViewSet(
     mixins.CreateModelMixin,
     mixins.DestroyModelMixin,
@@ -1159,6 +1212,7 @@ class SavedJokeViewSet(
     """
 
     permission_classes = [IsAuthenticated]
+    pagination_class = ClientSizedPagination  # default 10; ?page_size= up to 100
 
     def get_queryset(self):
         """Return saved jokes for the current user with related data.
@@ -1168,15 +1222,18 @@ class SavedJokeViewSet(
         quarantine-rework the JokeMedia links (and quarantine-path URLs)
         still exist — so the filter must be explicit here.
         """
-        qs = SavedJoke.objects.filter(
-            live_joke_q('joke__'),
-            user=self.request.user,
-        ).select_related(
+        qs = visible_saved_jokes(self.request).select_related(
             'joke', 'joke__format', 'joke__age_rating', 'joke__language', 'joke__source',
             'joke__origin_country', 'collection'
         ).prefetch_related(
             'joke__tones', 'joke__context_tags', 'joke__culture_tags', 'joke__countries', 'joke__media__asset'
         )
+
+        # Optional ?joke=<id>: "is this joke saved?" for one detail page,
+        # without paging through the whole library. A non-integer is ignored.
+        joke_param = self.request.query_params.get('joke', '').strip()
+        if joke_param.isdigit():
+            qs = qs.filter(joke_id=int(joke_param))
 
         ordering = self.request.query_params.get('ordering', '-saved_at')
         ordering_map = {
@@ -1187,6 +1244,17 @@ class SavedJokeViewSet(
         }
         qs = qs.order_by(ordering_map.get(ordering, '-created_at'))
         return qs
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(name='joke', type=int, description=(
+                'Only the save(s) of this joke id. A non-integer value is ignored.'
+            )),
+            OpenApiParameter(name='ordering', type=str, description='-saved_at (default) | saved_at'),
+        ],
+    )
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
 
     def get_serializer_class(self):
         """Return appropriate serializer based on action."""
@@ -1200,6 +1268,81 @@ class SavedJokeViewSet(
         ctx = super().get_serializer_context()
         ctx['paywall_state'] = paywall_state(self.request)
         return ctx
+
+    def get_serializer(self, *args, **kwargs):
+        serializer = super().get_serializer(*args, **kwargs)
+        if self.action == 'create':
+            # Only a joke the viewer may be served can be saved. Anything else
+            # (tier_2 without opt-in, tier_3, held or taken down, or in a
+            # content language switched off for readers) fails exactly like a
+            # missing id, so the response does not reveal it exists.
+            serializer.fields['joke'].queryset = self._saveable_jokes()
+        return serializer
+
+    def _saveable_jokes(self):
+        """Jokes this viewer may save: the same tier and language gates as the list."""
+        return Joke.objects.filter(
+            reader_language_q(),
+            content_tier__in=allowed_tiers(self.request),
+        )
+
+    @extend_schema(
+        request=SavedJokeCreateSerializer,
+        responses={
+            200: OpenApiResponse(
+                response=OpenApiTypes.OBJECT,
+                description=(
+                    'The joke was already saved without a collection: the existing '
+                    'row is returned as {id, joke, collection: null} and nothing is created.'
+                ),
+            ),
+            201: OpenApiResponse(
+                response=SavedJokeCreateSerializer,
+                description='Saved. The body carries the new row id.',
+            ),
+            400: OpenApiResponse(
+                response=OpenApiTypes.OBJECT,
+                description=(
+                    '{"joke": ["Invalid pk ..."]} for a missing joke or one the viewer '
+                    'may not be served; field errors otherwise.'
+                ),
+            ),
+        },
+    )
+    def create(self, request, *args, **kwargs):
+        """Save a joke. Idempotent for unfiled saves (collection null).
+
+        Postgres treats NULLs as distinct, so ``unique_together`` cannot stop a
+        second unfiled row: a repeat POST returns the existing row with 200.
+        """
+        data = request.data
+        collection = data.get('collection') if hasattr(data, 'get') else None
+        joke_raw = data.get('joke') if hasattr(data, 'get') else None
+        if collection in (None, '') and joke_raw is not None:
+            try:
+                joke_id = int(joke_raw)
+            except (TypeError, ValueError):
+                joke_id = None
+            if joke_id is not None:
+                existing = SavedJoke.objects.filter(
+                    user=request.user,
+                    joke_id=joke_id,
+                    collection__isnull=True,
+                    joke__in=self._saveable_jokes(),
+                ).order_by('created_at').first()
+                if existing is not None:
+                    return Response(
+                        {'id': existing.id, 'joke': existing.joke_id, 'collection': None},
+                        status=status.HTTP_200_OK,
+                    )
+
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        body = dict(serializer.data)
+        body['id'] = serializer.instance.id
+        headers = self.get_success_headers(body)
+        return Response(body, status=status.HTTP_201_CREATED, headers=headers)
 
     def perform_create(self, serializer):
         """Set the user when saving a joke."""
@@ -1328,22 +1471,43 @@ class DailyJokeViewSet(viewsets.GenericViewSet):
                 return None, False
             return DailyJoke(user=request.user, date=day, joke=joke), False
 
-        # No usable stored pick: generate on demand (respecting allowed tiers
-        # and the current selection) and store it.
-        joke = get_personalized_joke(
-            request.user,
-            exclude_joke_ids=get_recently_shown_joke_ids(request.user, days=30),
-            allowed_tiers=allowed_tiers(request),
-            selectors=discovery_selectors(request.query_params, request),
-        )
-        if joke is None:
-            return None, False
-        # update_or_create, not create: a stale row for (user, day) may exist
-        # (the unservable-joke case above) and (user, date) is unique.
-        daily, _ = DailyJoke.objects.update_or_create(
-            user=request.user, date=day, defaults={'joke': joke, 'delivered_at': None},
-        )
-        return daily, True
+        return self._generate_daily(request, day)
+
+    def _generate_daily(self, request, day):
+        """Pick and store ``day``'s joke, one generation per user at a time.
+
+        Home asks for today/ and tomorrow/ at once. Unserialised, both requests
+        excluded the same (empty) recent set and stored the same top joke, so a
+        new reader's teaser repeated today's joke (r1a: 136 on Dec 3 and Dec 4,
+        rows written 10 ms apart). The user-row lock makes the second request
+        see the first one's row: a usable row for this day is returned as-is,
+        and a row for another day is excluded as recently shown.
+        """
+        with transaction.atomic():
+            list(type(request.user).objects.select_for_update().filter(pk=request.user.pk).values_list('pk'))
+            stored = DailyJoke.objects.filter(user=request.user, date=day).first()
+            if (
+                stored is not None
+                and servable_jokes(request).filter(pk=stored.joke_id).exists()
+                and discovery_pool(request).filter(pk=stored.joke_id).exists()
+            ):
+                return stored, True
+            # No usable stored pick: generate on demand (respecting allowed
+            # tiers and the current selection) and store it.
+            joke = get_personalized_joke(
+                request.user,
+                exclude_joke_ids=get_recently_shown_joke_ids(request.user, days=30),
+                allowed_tiers=allowed_tiers(request),
+                selectors=discovery_selectors(request.query_params, request),
+            )
+            if joke is None:
+                return None, False
+            # update_or_create, not create: a stale row for (user, day) may
+            # exist (the unservable-joke case above) and (user, date) is unique.
+            daily, _ = DailyJoke.objects.update_or_create(
+                user=request.user, date=day, defaults={'joke': joke, 'delivered_at': None},
+            )
+            return daily, True
 
     @extend_schema(
         description='Get today\'s joke. Personalized for authenticated users, editorial pick for anonymous.',
@@ -1448,6 +1612,9 @@ class DailyJokeViewSet(viewsets.GenericViewSet):
         """Get all available daily joke history, independent of paid plans."""
         queryset = self.get_queryset().filter(
             live_joke_q('joke__'),  # a taken-down or held joke drops out of history
+            # tomorrow/ persists tomorrow's pick for the teaser; the archive must
+            # not show it (in full) before its day.
+            date__lte=timezone.now().date(),
         ).select_related(
             'joke',
             'joke__format',
@@ -1508,7 +1675,9 @@ def joke_share_page(request, pk):
     render normally but carry `noindex` until a native speaker reviews them.
     """
     joke = get_object_or_404(
-        Joke.objects.select_related('format', 'age_rating', 'language').prefetch_related('tones'),
+        # A joke in a switched-off content language is gone for readers: 404.
+        Joke.objects.filter(reader_language_q())
+        .select_related('format', 'age_rating', 'language').prefetch_related('tones'),
         pk=pk,
     )
 
@@ -1804,6 +1973,14 @@ class MediaUploadView(APIView):
 # Phase 2: Joke Submission & Drafts
 # =============================================================================
 
+# Shown when a creator submits in a content language readers are not served
+# (CONTENT_LANGUAGES). Drafts stay free to save in any language.
+LANGUAGE_NOT_ACCEPTED_MESSAGE = (
+    'Only English jokes can be submitted right now. Change the joke language '
+    'to English, or keep it as a draft.'
+)
+
+
 class JokeSubmitView(generics.CreateAPIView):
     """POST /jokes/submit/ — Submit a new joke for moderation."""
 
@@ -1816,6 +1993,11 @@ class JokeSubmitView(generics.CreateAPIView):
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        language = serializer.validated_data.get('language')
+        if language is not None and not is_language_enabled(language.code):
+            return Response(
+                {'language': [LANGUAGE_NOT_ACCEPTED_MESSAGE]}, status=status.HTTP_400_BAD_REQUEST,
+            )
         self.perform_create(serializer)
         return Response(
             {'id': serializer.instance.id, 'status': 'pending', 'created_at': serializer.instance.created_at},
@@ -1835,6 +2017,7 @@ class JokeDraftListView(generics.ListCreateAPIView):
 
     permission_classes = [IsAuthenticated]
     serializer_class = JokeSubmissionListSerializer
+    pagination_class = ClientSizedPagination  # default 10; ?page_size= up to 100
 
     def get_queryset(self):
         return JokeSubmission.objects.filter(
@@ -2005,6 +2188,8 @@ class JokeDraftSubmitView(APIView):
                 ],
             },
         )
+        if submission.language_id and not is_language_enabled(submission.language.code):
+            errors = {**(errors or {}), 'language': [LANGUAGE_NOT_ACCEPTED_MESSAGE]}
         if errors:
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -2041,6 +2226,7 @@ class FavoriteViewSet(
         # vanish from favorites (its quarantined media URLs would serialize).
         qs = Favorite.objects.filter(
             live_joke_q('joke__'),
+            reader_language_q('joke__'),
             user=self.request.user,
             joke__content_tier__in=allowed_tiers(self.request),
         ).select_related(
@@ -2237,7 +2423,7 @@ class UserProfileView(APIView):
 
         # Compute stats
         stats = {
-            'jokes_saved': SavedJoke.objects.filter(user=user).count(),
+            'jokes_saved': visible_saved_jokes(request).count(),
             'jokes_shared': ShareEvent.objects.filter(user=user).count(),
             'collections': Collection.objects.filter(user=user).count(),
             'days_active': (timezone.now().date() - user.date_joined.date()).days,
@@ -2269,17 +2455,27 @@ class UserProfileView(APIView):
         request={'application/json': {
             'type': 'object',
             'properties': {
-                'first_name': {'type': 'string'},
-                'last_name': {'type': 'string'},
-                'bio': {'type': 'string'},
-                'display_name': {'type': 'string', 'description': 'Truncated to 50 characters.'},
-                'handle': {'type': 'string', 'description': '3-30 chars [a-z0-9_]; "" clears it.'},
+                'first_name': {'type': 'string', 'maxLength': 150},
+                'last_name': {'type': 'string', 'maxLength': 150},
+                'bio': {'type': 'string', 'maxLength': 500},
+                'display_name': {'type': 'string', 'maxLength': 50, 'description': (
+                    'Trimmed; "" clears it. Over 50 characters (code points, after '
+                    'trimming) or whitespace-only is rejected (400), never truncated.'
+                )},
+                'handle': {'type': 'string', 'description': (
+                    '3-30 chars [a-z0-9_]; "" clears it. Reserved staff/platform '
+                    'handles (admin, support, jokesfor*, ...) are rejected (400).'
+                )},
             },
         }},
         responses={
             200: _USER_PROFILE_SCHEMA,
             400: {'type': 'object', 'properties': {
                 'handle': {'type': 'array', 'items': {'type': 'string'}},
+                'display_name': {'type': 'array', 'items': {'type': 'string'}},
+                'bio': {'type': 'array', 'items': {'type': 'string'}},
+                'first_name': {'type': 'array', 'items': {'type': 'string'}},
+                'last_name': {'type': 'array', 'items': {'type': 'string'}},
             }},
         },
     )
@@ -2293,18 +2489,53 @@ class UserProfileView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # Length limits (D-14), counted in code points and checked before any
+        # field is touched: a 400 names the field and leaves the stored value
+        # unchanged (first/last name over 150 used to 500 at the database).
+        length_errors = {}
+        for key, limit, message in (
+            ('first_name', 150, 'First name can be at most 150 characters.'),
+            ('last_name', 150, 'Last name can be at most 150 characters.'),
+            ('bio', 500, 'Bio can be at most 500 characters.'),
+        ):
+            if key in request.data and len(str(request.data[key] or '')) > limit:
+                length_errors[key] = [message]
+        if 'display_name' in request.data and len(str(request.data['display_name'] or '').strip()) > 50:
+            length_errors['display_name'] = ['Display name can be at most 50 characters.']
+        if length_errors:
+            return Response(length_errors, status=status.HTTP_400_BAD_REQUEST)
+
         if 'first_name' in request.data:
-            user.first_name = request.data['first_name']
+            user.first_name = str(request.data['first_name'] or '')
         if 'last_name' in request.data:
-            user.last_name = request.data['last_name']
+            user.last_name = str(request.data['last_name'] or '')
         if 'bio' in request.data:
-            profile.bio = request.data['bio']
+            profile.bio = str(request.data['bio'] or '')
         if 'display_name' in request.data:
-            profile.display_name = (request.data['display_name'] or '')[:50]
+            raw_name = str(request.data['display_name'] or '')
+            name = raw_name.strip()
+            # "" (or null) still clears the name -> the public fallback; a
+            # name of only whitespace or invisible characters (zero-width
+            # spaces, fillers) would render as a blank identity (QA-018).
+            if raw_name and not has_visible_text(name):
+                return Response(
+                    {'display_name': ["Display name can't be blank."]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            profile.display_name = name
         if 'handle' in request.data:
             raw = normalize_handle(request.data['handle'])
             if raw == '':
                 profile.handle = None
+            elif raw == profile.handle:
+                # Unchanged: re-sending the current handle (the settings form
+                # always sends both fields) never fails a display-name edit.
+                pass
+            elif is_reserved_handle(raw):
+                return Response(
+                    {'handle': ['That handle is reserved. Please pick another one.']},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             elif not is_valid_handle(raw):
                 return Response(
                     {'handle': ['Handle must be 3-30 chars: lowercase letters, numbers, or underscore.']},
@@ -2788,6 +3019,11 @@ class TopJokestersView(APIView):
         limit = int(request.query_params.get('limit', 5))
 
         qs = User.objects.filter(joke_submissions__status='published').select_related('profile')
+        # A viewer never sees creators on either side of a block with them
+        # (same rule as the feed). Empty set for anonymous viewers.
+        hidden = hidden_user_ids(request.user)
+        if hidden:
+            qs = qs.exclude(pk__in=hidden)
 
         if period != 'all_time':
             from datetime import timedelta
@@ -3209,7 +3445,7 @@ class DataExportView(APIView):
             'export_meta': {
                 'generated_at': timezone.now(),
                 'format_version': 1,
-                'note': "Full export of your Jokes For data. Other users' personal data is excluded.",
+                'note': "Full export of your JokesFor data. Other users' personal data is excluded.",
             },
             'account': {
                 'id': u.id,
@@ -3221,6 +3457,8 @@ class DataExportView(APIView):
             },
             'profile': [
                 {
+                    'display_name': p.display_name,
+                    'handle': p.handle,
                     'bio': p.bio,
                     'avatar': p.avatar.name or '',
                     'is_premium': p.is_premium,
@@ -3587,6 +3825,7 @@ class RecentlyViewedView(APIView):
         qs = (
             JokeView.objects.filter(
                 live_joke_q('joke__'),  # taken-down/held jokes vanish (FK bypasses JokeManager)
+                reader_language_q('joke__'),
                 user=request.user,
                 joke__content_tier__in=allowed_tiers(request),
             )
@@ -3748,6 +3987,9 @@ class JokePackViewSet(viewsets.ReadOnlyModelViewSet):
         ).filter(
             Q(expires_at__isnull=True) | Q(expires_at__gt=now)
         )
+        # A pack whose jokes are all in a switched-off language is hidden; the
+        # detail serializer drops such entries from mixed packs (discovery_pool).
+        qs = without_switched_off_language_packs(qs)
         if any(discovery_selectors(self.request.query_params).values()):
             qs = qs.filter(
                 entries__joke_id__in=discovery_pool(self.request, default_language=False).values('pk'),
@@ -3997,7 +4239,7 @@ class TasteProfileView(APIView):
             since = timezone.now().date() - timedelta(days=29)
 
         view_qs = JokeView.objects.filter(live_joke_q('joke__'), user=request.user)
-        save_qs = SavedJoke.objects.filter(live_joke_q('joke__'), user=request.user)
+        save_qs = visible_saved_jokes(request)
         if since:
             view_qs = view_qs.filter(viewed_date__gte=since)
             save_qs = save_qs.filter(created_at__date__gte=since)

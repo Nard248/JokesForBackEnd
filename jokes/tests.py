@@ -114,6 +114,28 @@ class FormatRulesTests(SimpleTestCase):
         errs = validate_per_format('observ', {'text': ''})
         self.assertIn('text', errs)
 
+    # D-14 text limits, counted in code points
+    def test_oneliner_over_280_code_points_rejected(self):
+        self.assertEqual(validate_per_format('oneliner', {'text': 'Ա' * 280}), {})
+        errs = validate_per_format('oneliner', {'text': 'Ա' * 281})
+        self.assertIn('280', errs['text'])
+
+    def test_emoji_counts_as_one_character(self):
+        self.assertEqual(validate_per_format('oneliner', {'text': '\U0001F602' * 280}), {})
+
+    def test_setup_and_punchline_capped_at_500(self):
+        errs = validate_per_format('setup', {'setup': 'x' * 501, 'punchline': 'y' * 501})
+        self.assertEqual(set(errs), {'setup', 'punchline'})
+
+    def test_observ_and_story_caps(self):
+        self.assertIn('text', validate_per_format('observ', {'text': 'x ' * 1001}))
+        self.assertIn('text', validate_per_format('story', {'text': 'word ' * 801}))
+        self.assertEqual(validate_per_format('story', {'text': ' '.join(['word'] * 35)}), {})
+
+    def test_media_caption_capped_at_500(self):
+        errs = validate_per_format('image', {'setup': 'x' * 501, 'media': [{'kind': 'image'}]})
+        self.assertIn('setup', errs)
+
     # unknown
     def test_unknown_format_slug(self):
         errs = validate_per_format('bogus', {'text': 'x'})
@@ -278,6 +300,40 @@ class SubmissionApiTests(APITestCase):
         sub.refresh_from_db()
         self.assertEqual(sub.setup, 'Work in progress...')
         self.assertEqual(sub.status, 'draft')
+
+    def test_submit_over_long_oneliner_draft_rejected(self):
+        """QA-019 / D-14: a 281-character one-liner autosaves but cannot be submitted."""
+        sub = JokeSubmission.objects.create(
+            user=self.user, format=self.fmt_oneliner, age_rating=self.age,
+            language=self.lang, status='draft',
+        )
+        patch = self.client.patch(
+            f'/api/v1/jokes/my-drafts/{sub.id}/', {'text': 'Հ' * 281}, format='json',
+        )
+        self.assertEqual(patch.status_code, 200, patch.content)
+        resp = self.client.post(f'/api/v1/jokes/my-drafts/{sub.id}/submit/')
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn('280 characters or fewer', str(resp.json()['text']))
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, 'draft')
+
+    def test_patch_draft_over_hard_cap_rejected_without_saving(self):
+        """QA-019 / D-14: autosave never stores more than 4,000 characters of text."""
+        sub = JokeSubmission.objects.create(
+            user=self.user, format=self.fmt_oneliner, age_rating=self.age,
+            language=self.lang, text='Kept.', status='draft',
+        )
+        resp = self.client.patch(
+            f'/api/v1/jokes/my-drafts/{sub.id}/', {'text': 'x' * 4001}, format='json',
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn('text', resp.json())
+        sub.refresh_from_db()
+        self.assertEqual(sub.text, 'Kept.')
+
+    def test_formats_publish_text_limits(self):
+        rows = {r['slug']: r for r in self.client.get('/api/v1/formats/').json()}
+        self.assertEqual(rows['oneliner']['constraints']['max_text_chars'], 280)
 
     def test_submit_incomplete_draft_rejected(self):
         """Submitting an incomplete draft must 400 with per-format errors so it
@@ -470,7 +526,8 @@ class FormatSchemaApiTests(APITestCase):
         oneliner = by_slug['oneliner']
         self.assertEqual(oneliner['required_fields'], ['text'])
         self.assertIn('setup', oneliner['forbidden_fields'])
-        self.assertEqual(oneliner.get('constraints', {}), {})
+        # D-14: a one-liner's only constraint is its 280-character text limit.
+        self.assertEqual(oneliner.get('constraints', {}), {'max_text_chars': 280})
 
         story = by_slug['story']
         self.assertEqual(story['constraints']['min_text_words'], 30)

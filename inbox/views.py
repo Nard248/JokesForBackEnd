@@ -69,7 +69,30 @@ class NotificationListView(APIView):
         paginator = PageNumberPagination()
         paginator.page_size = 20
         page = paginator.paginate_queryset(qs, request, view=self)
+        _fill_rejection_previews(page, request.user)
         return paginator.get_paginated_response(NotificationSerializer(page, many=True).data)
+
+
+def _fill_rejection_previews(notifications, user):
+    """Rejection notices filed before they carried `preview` (SWARM-019) get
+    it from the author's own submission, in one query, without writing."""
+    from jokes.models import JokeSubmission
+    from jokes.signals import submission_preview
+
+    wanted = {}
+    for n in notifications:
+        data = n.data if isinstance(n.data, dict) else None
+        if n.verb != 'joke_rejected' or data is None or 'preview' in data:
+            continue
+        sid = data.get('submission_id')
+        if isinstance(sid, int):
+            wanted.setdefault(sid, []).append(n)
+    if not wanted:
+        return
+    subs = JokeSubmission.objects.filter(pk__in=wanted, user=user).only('id', 'text', 'setup', 'lines')
+    for sub in subs:
+        for n in wanted[sub.pk]:
+            n.data = {**n.data, 'preview': submission_preview(sub)}
 
 
 class UnreadCountView(APIView):

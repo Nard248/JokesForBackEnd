@@ -1,0 +1,18 @@
+{% autoescape off %}We removed one of your jokes from JokesFor after reviewing reports about it.
+
+"{{ excerpt }}"
+
+Reason: {{ reason }}
+
+Statement of reasons: a JokesFor moderator reviewed the reports and decided this joke breaks our rules for the reason above. The decision was made by a person, not by an automated system.
+
+You can appeal until {{ appeal_deadline|date:"j F Y"|default:appeal_deadline }} (14 days). Open your notifications on JokesFor, find this notice, and choose Appeal:
+{{ appeal_url }}
+
+Questions? Email {{ support_email|default:'support@jokesfor.net' }}.
+
+---
+You're getting this because a moderation decision affected your JokesFor account.
+{% if postal_address %}
+JokesFor - {{ postal_address }}
+{% endif %}{% endautoescape %}

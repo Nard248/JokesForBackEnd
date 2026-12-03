@@ -279,6 +279,11 @@ class Joke(models.Model):
         # guessable path, so held text must not be rendered into one.
         if self.editorial_status not in PUBLISHED_EDITORIAL_STATUSES:
             regenerate = False
+        # Share cards are public, unauthenticated PNGs that render the joke
+        # text, so only universal (tier_1) content may get one: a tier_2
+        # card would put mature text outside the age gate (D-23, SWARM-026).
+        if not self.share_card_allowed_for_tier():
+            regenerate = False
 
         # IMPORTANT: a live->removed transition made directly via save()
         # (e.g. the JokeAdmin change form, which bypasses
@@ -290,8 +295,25 @@ class Joke(models.Model):
             if self.share_image:
                 self.share_image.delete(save=False)
 
+        # Leaving tier_1 (e.g. a moderator raising the tier in the JokeAdmin
+        # change form) must blank the existing card too: it is a public PNG
+        # that would keep showing now-mature text outside the age gate. Any
+        # save of a non-tier_1 joke that still carries a card blanks it, so
+        # a card left over from before the tier guard is cleared as well.
+        # Bulk .update() paths (admin editorial raise, importer mature floor)
+        # bypass save() and call publication.blank_share_cards() themselves.
+        blanked_for_tier = False
+        if was_existing and not self.share_card_allowed_for_tier() and self.share_image:
+            self.share_image.delete(save=False)
+            blanked_for_tier = True
+
         # Save first to ensure pk exists
         super().save(*args, **kwargs)
+
+        # Persist the blank even when the caller passed update_fields without
+        # share_image (the file is already gone).
+        if blanked_for_tier:
+            Joke.all_objects.filter(pk=self.pk).update(share_image='')
 
         # Generate share image after save
         if regenerate:
@@ -301,6 +323,10 @@ class Joke(models.Model):
 
         self._original_text = self.text
         self._original_is_removed = self.is_removed
+
+    def share_card_allowed_for_tier(self):
+        """Only tier_1 (universal) jokes may have a public share card."""
+        return self.content_tier == 'tier_1'
 
     def _generate_share_image(self):
         """Generate themed share card PNG."""
@@ -325,9 +351,13 @@ class Joke(models.Model):
 
         CRITICAL: a removed joke must NEVER (re)generate a card (see the
         matching guard in save()) -- a no-op here rather than an implicit
-        assumption every caller remembers to check first.
+        assumption every caller remembers to check first. The same goes for
+        any non-tier_1 joke: the card is public, so mature text must never
+        be rendered into one.
         """
         if self.is_removed or self.editorial_status not in PUBLISHED_EDITORIAL_STATUSES:
+            return
+        if not self.share_card_allowed_for_tier():
             return
         self._generate_share_image()
         Joke.objects.filter(pk=self.pk).update(share_image=self.share_image.name)

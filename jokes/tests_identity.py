@@ -4,6 +4,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from jokes.identity import (
+    is_reserved_handle,
     is_valid_handle,
     normalize_handle,
     public_display_name,
@@ -75,6 +76,22 @@ class IdentityHelperTests(TestCase):
         self.assertFalse(is_valid_handle('Jane'))     # uppercase (not normalized)
         self.assertFalse(is_valid_handle('a b'))      # space
 
+    def test_reserved_handles_are_not_valid(self):
+        """QA-018: staff/platform handles cannot be claimed (impersonation)."""
+        for reserved in ('admin', 'support', 'moderator', 'jokesfor', 'jokesfor_official',
+                         'jokesforteam', 'null', 'undefined', 'me', 'settings'):
+            self.assertTrue(is_reserved_handle(reserved), reserved)
+            self.assertFalse(is_valid_handle(reserved), reserved)
+        self.assertTrue(is_reserved_handle('Admin'))
+        # Brand variants with underscores and the launch partner (SWARM-014, QA-018).
+        for reserved in ('jokes_for', 'jokes_for_team', 'joke_sfor', 'aua', 'AUA', 'aua_official'):
+            self.assertTrue(is_reserved_handle(reserved), reserved)
+            self.assertFalse(is_valid_handle(reserved.lower()), reserved)
+        # Merely containing a reserved word is fine.
+        for ordinary in ('admiral', 'supporter_jane', 'my_jokesfor', 'helpful_hank'):
+            self.assertFalse(is_reserved_handle(ordinary), ordinary)
+            self.assertTrue(is_valid_handle(ordinary), ordinary)
+
 
 class ProfileHandlePatchTests(TestCase):
     def setUp(self):
@@ -104,6 +121,51 @@ class ProfileHandlePatchTests(TestCase):
         r = self.client.patch(PROFILE_URL, {'handle': 'TAKEN'}, format='json')
         self.assertEqual(r.status_code, 400)
         self.assertIn('handle', r.data)
+
+    def test_reserved_handle_rejected(self):
+        """QA-018: admin / Admin / @Support / jokesfor_official -> 400, nothing saved."""
+        for value in ('admin', 'Admin', '@Support', 'jokesfor_official'):
+            r = self.client.patch(PROFILE_URL, {'handle': value}, format='json')
+            self.assertEqual(r.status_code, 400, value)
+            self.assertIn('reserved', r.data['handle'][0])
+        self.user.profile.refresh_from_db()
+        self.assertIsNone(self.user.profile.handle)
+
+    def test_unchanged_reserved_legacy_handle_does_not_block_other_edits(self):
+        """A handle claimed before the reserved list existed can be re-sent
+        unchanged (the settings form always sends it) without failing."""
+        self.user.profile.handle = 'support'
+        self.user.profile.save()
+        r = self.client.patch(
+            PROFILE_URL, {'display_name': 'Renamed', 'handle': 'support'}, format='json',
+        )
+        self.assertEqual(r.status_code, 200, r.content)
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.display_name, 'Renamed')
+
+    def test_whitespace_only_display_name_rejected(self):
+        """QA-018: "    " used to save as a blank public name."""
+        self.user.profile.display_name = 'Cee'
+        self.user.profile.save()
+        r = self.client.patch(PROFILE_URL, {'display_name': '    '}, format='json')
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.data['display_name'], ["Display name can't be blank."])
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.display_name, 'Cee')
+
+    def test_display_name_trimmed_and_empty_still_clears(self):
+        r = self.client.patch(PROFILE_URL, {'display_name': '  Cee  '}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.data['display_name'], 'Cee')
+        r = self.client.patch(PROFILE_URL, {'display_name': ''}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.data['display_name'], '')
+
+    def test_long_display_name_rejected_not_truncated(self):
+        # D-14 / QA-019: silent truncation lost the user's input; it is a 400 now.
+        r = self.client.patch(PROFILE_URL, {'display_name': 'x' * 5000}, format='json')
+        self.assertEqual(r.status_code, 400, r.content)
+        self.assertEqual(r.data['display_name'], ['Display name can be at most 50 characters.'])
 
     def test_clear_handle(self):
         self.user.profile.handle = 'cee'
