@@ -295,8 +295,25 @@ class Joke(models.Model):
             if self.share_image:
                 self.share_image.delete(save=False)
 
+        # Leaving tier_1 (e.g. a moderator raising the tier in the JokeAdmin
+        # change form) must blank the existing card too: it is a public PNG
+        # that would keep showing now-mature text outside the age gate. Any
+        # save of a non-tier_1 joke that still carries a card blanks it, so
+        # a card left over from before the tier guard is cleared as well.
+        # Bulk .update() paths (admin editorial raise, importer mature floor)
+        # bypass save() and call publication.blank_share_cards() themselves.
+        blanked_for_tier = False
+        if was_existing and not self.share_card_allowed_for_tier() and self.share_image:
+            self.share_image.delete(save=False)
+            blanked_for_tier = True
+
         # Save first to ensure pk exists
         super().save(*args, **kwargs)
+
+        # Persist the blank even when the caller passed update_fields without
+        # share_image (the file is already gone).
+        if blanked_for_tier:
+            Joke.all_objects.filter(pk=self.pk).update(share_image='')
 
         # Generate share image after save
         if regenerate:

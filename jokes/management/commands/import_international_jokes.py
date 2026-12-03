@@ -317,10 +317,13 @@ class Command(BaseCommand):
         mature_keys = [r['id'] for r in corpus.records if r['category'] in MATURE_CATEGORIES]
         blocked_keys = list(blocked)
         now = timezone.now()
+        floor_rows = live_rows.filter(seed_key__in=mature_keys, content_tier=TIER_1)
+        # Captured before the update: a card rendered while the row was tier_1
+        # is a public PNG of now-mature text and must be blanked (D-23).
+        floor_jokes_with_card = list(floor_rows.exclude(share_image=''))
         stats = {
             # Safety floor, also for rows imported before the rule existed.
-            'mature_floor': live_rows.filter(seed_key__in=mature_keys, content_tier=TIER_1)
-            .update(content_tier=TIER_2, updated_at=now),
+            'mature_floor': floor_rows.update(content_tier=TIER_2, updated_at=now),
             'blocked': live_rows.filter(seed_key__in=blocked_keys).exclude(content_tier=TIER_3)
             .update(content_tier=TIER_3, updated_at=now),
             # A block also withdraws an earlier AI-screen publication.
@@ -350,6 +353,8 @@ class Command(BaseCommand):
             drifted_jokes = list(drifted.exclude(share_image=''))
             stats['unpublished'] = drifted.update(editorial_status=HELD, updated_at=now)
             blank_share_cards(drifted_jokes)
+        if floor_jokes_with_card:
+            blank_share_cards(floor_jokes_with_card)
         if stats['blocked'] or stats['blocked_unpublished']:
             # Blocked rows are no longer public: no share card may keep serving them.
             blank_share_cards(Joke.all_objects.filter(seed_key__in=blocked_keys).exclude(share_image=''))

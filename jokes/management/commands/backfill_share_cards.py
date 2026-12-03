@@ -12,11 +12,14 @@ wave forbids generating a card for is_removed=True — mirrored here).
 Only tier_1 (universal) jokes get a card: cards are public PNGs that render
 the joke text, so a tier_2/tier_3 card would put mature text outside the age
 gate (D-23). Non-tier_1 card-less jokes are counted as skipped. Existing
-non-tier_1 cards are NOT deleted here; clearing them is an owner runbook step.
+cards on non-tier_1 jokes (rendered before the tier guard, or before a tier
+raise) are listed on a dry run and blanked by --apply, whatever --limit or
+--only-media say: clearing them is a safety fix, not a backfill.
 """
 from django.core.management.base import BaseCommand
 
 from jokes.models import Joke
+from jokes.publication import blank_share_cards
 
 
 class Command(BaseCommand):
@@ -48,16 +51,32 @@ class Command(BaseCommand):
         if options['limit']:
             qs = qs[:options['limit']]
 
+        # Any joke (live, held or removed) outside tier_1 that still has a card.
+        stale = list(
+            Joke.all_objects.exclude(content_tier='tier_1').exclude(share_image='').order_by('pk')
+        )
+
         total = qs.count() if not options['limit'] else len(qs)
         self.stdout.write(f'{total} live joke(s) missing a share card.')
         self.stdout.write(
             f'Skipped {skipped} non-tier_1 joke(s): share cards are tier_1 only.'
         )
+        self.stdout.write(f'{len(stale)} non-tier_1 joke(s) still have a share card.')
         if not apply:
             for joke in qs:
                 self.stdout.write(f'  would regenerate joke {joke.pk} ({joke.content_tier})')
+            for joke in stale:
+                self.stdout.write(f'  would blank the card of joke {joke.pk} ({joke.content_tier})')
             self.stdout.write(self.style.WARNING('Dry run — pass --apply to regenerate.'))
             return
+
+        failed_blank = blank_share_cards(stale)
+        self.stdout.write(
+            f'Blanked {len(stale) - len(failed_blank)} non-tier_1 card(s); '
+            f'{len(failed_blank)} failed.'
+        )
+        for pk in failed_blank:
+            self.stderr.write(f'  joke {pk}: share card delete failed; re-run to retry.')
 
         done = 0
         failed = 0

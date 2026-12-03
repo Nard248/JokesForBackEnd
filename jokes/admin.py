@@ -180,14 +180,19 @@ class JokeAdmin(admin.ModelAdmin):
         )
         now = timezone.now()
         with transaction.atomic():
-            raised = Joke.all_objects.filter(pk__in=mature_ids, content_tier=TIER_1).update(
-                content_tier=TIER_2, updated_at=now,
-            )
+            to_raise = Joke.all_objects.filter(pk__in=mature_ids, content_tier=TIER_1)
+            # Captured before the update: once raised they no longer match.
+            raised_with_card = list(to_raise.exclude(share_image=''))
+            raised = to_raise.update(content_tier=TIER_2, updated_at=now)
             moved = Joke.all_objects.filter(pk__in=ids).update(editorial_status=status, updated_at=now)
             failed_cards = []
             if status not in PUBLISHED_EDITORIAL_STATUSES:
                 # Unpublished: its share card must not keep serving at its guessable path.
                 failed_cards = blank_share_cards(Joke.all_objects.filter(pk__in=ids))
+            elif raised_with_card:
+                # Raised to tier_2 by a bulk update (bypasses save()): its card
+                # is a public PNG of now-mature text, so blank it (D-23).
+                failed_cards = blank_share_cards(raised_with_card)
             if moved or raised:
                 visibility_changed()
             for pk in ids:
@@ -205,7 +210,7 @@ class JokeAdmin(admin.ModelAdmin):
         self.message_user(request, message)
         if failed_cards:
             self.message_user(
-                request, f'Share card delete FAILED for joke(s) {failed_cards}; retry Hold.', level='WARNING',
+                request, f'Share card delete FAILED for joke(s) {failed_cards}; retry the action.', level='WARNING',
             )
         return ids
 
