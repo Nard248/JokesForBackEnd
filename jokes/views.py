@@ -1471,22 +1471,43 @@ class DailyJokeViewSet(viewsets.GenericViewSet):
                 return None, False
             return DailyJoke(user=request.user, date=day, joke=joke), False
 
-        # No usable stored pick: generate on demand (respecting allowed tiers
-        # and the current selection) and store it.
-        joke = get_personalized_joke(
-            request.user,
-            exclude_joke_ids=get_recently_shown_joke_ids(request.user, days=30),
-            allowed_tiers=allowed_tiers(request),
-            selectors=discovery_selectors(request.query_params, request),
-        )
-        if joke is None:
-            return None, False
-        # update_or_create, not create: a stale row for (user, day) may exist
-        # (the unservable-joke case above) and (user, date) is unique.
-        daily, _ = DailyJoke.objects.update_or_create(
-            user=request.user, date=day, defaults={'joke': joke, 'delivered_at': None},
-        )
-        return daily, True
+        return self._generate_daily(request, day)
+
+    def _generate_daily(self, request, day):
+        """Pick and store ``day``'s joke, one generation per user at a time.
+
+        Home asks for today/ and tomorrow/ at once. Unserialised, both requests
+        excluded the same (empty) recent set and stored the same top joke, so a
+        new reader's teaser repeated today's joke (r1a: 136 on Dec 3 and Dec 4,
+        rows written 10 ms apart). The user-row lock makes the second request
+        see the first one's row: a usable row for this day is returned as-is,
+        and a row for another day is excluded as recently shown.
+        """
+        with transaction.atomic():
+            list(type(request.user).objects.select_for_update().filter(pk=request.user.pk).values_list('pk'))
+            stored = DailyJoke.objects.filter(user=request.user, date=day).first()
+            if (
+                stored is not None
+                and servable_jokes(request).filter(pk=stored.joke_id).exists()
+                and discovery_pool(request).filter(pk=stored.joke_id).exists()
+            ):
+                return stored, True
+            # No usable stored pick: generate on demand (respecting allowed
+            # tiers and the current selection) and store it.
+            joke = get_personalized_joke(
+                request.user,
+                exclude_joke_ids=get_recently_shown_joke_ids(request.user, days=30),
+                allowed_tiers=allowed_tiers(request),
+                selectors=discovery_selectors(request.query_params, request),
+            )
+            if joke is None:
+                return None, False
+            # update_or_create, not create: a stale row for (user, day) may
+            # exist (the unservable-joke case above) and (user, date) is unique.
+            daily, _ = DailyJoke.objects.update_or_create(
+                user=request.user, date=day, defaults={'joke': joke, 'delivered_at': None},
+            )
+            return daily, True
 
     @extend_schema(
         description='Get today\'s joke. Personalized for authenticated users, editorial pick for anonymous.',

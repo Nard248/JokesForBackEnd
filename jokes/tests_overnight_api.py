@@ -10,6 +10,7 @@
 import io
 import json
 import zipfile
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -193,6 +194,58 @@ class DailyHistoryFutureDateTests(APITestCase):
         self.assertIn(today.isoformat(), dates)
         self.assertNotIn(tomorrow.date.isoformat(), dates)
         self.assertTrue(all(d <= today.isoformat() for d in dates), dates)
+
+
+class DailyGenerationRaceTests(APITestCase):
+    """r1a: home asks for today/ and tomorrow/ at once; both generated the
+    same top joke because neither saw the other's row. Generation now runs
+    under a per-user lock and re-reads the rows, which these tests pin by
+    calling the locked step as the second of two racing requests would."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            username='race@example.com', email='race@example.com', password='pw12345!',
+        )
+        cls.jokes = [_joke(f'Race joke number {i}') for i in range(5)]
+
+    def _request(self):
+        from rest_framework.request import Request
+        from rest_framework.test import APIRequestFactory
+        raw = APIRequestFactory().get('/api/v1/daily-jokes/today/')
+        raw.user = self.user
+        request = Request(raw)
+        request.user = self.user
+        return request
+
+    @freeze_time('2026-12-03 01:10:00')
+    def test_second_day_generated_meanwhile_is_excluded(self):
+        from jokes.views import DailyJokeViewSet
+        today = timezone.now().date()
+        # tomorrow/ won the race and stored its pick first.
+        DailyJoke.objects.create(user=self.user, joke=self.jokes[0], date=today + timedelta(days=1))
+        daily, stored = DailyJokeViewSet()._generate_daily(self._request(), today)
+        self.assertTrue(stored)
+        self.assertNotEqual(daily.joke_id, self.jokes[0].id)
+
+    @freeze_time('2026-12-03 01:10:00')
+    def test_same_day_generated_meanwhile_is_returned_unchanged(self):
+        from jokes.views import DailyJokeViewSet
+        today = timezone.now().date()
+        winner = DailyJoke.objects.create(user=self.user, joke=self.jokes[3], date=today)
+        daily, stored = DailyJokeViewSet()._generate_daily(self._request(), today)
+        self.assertTrue(stored)
+        self.assertEqual(daily.pk, winner.pk)
+        self.assertEqual(DailyJoke.objects.get(pk=winner.pk).joke_id, self.jokes[3].id)
+
+    @freeze_time('2026-12-03 01:10:00')
+    def test_today_then_tomorrow_differ_for_a_new_reader(self):
+        self.client.force_authenticate(self.user)
+        self.assertEqual(self.client.get('/api/v1/daily-jokes/today/').status_code, 200)
+        self.assertEqual(self.client.get(TOMORROW_URL).status_code, 200)
+        picks = list(DailyJoke.objects.filter(user=self.user).values_list('joke_id', flat=True))
+        self.assertEqual(len(picks), 2)
+        self.assertEqual(len(set(picks)), 2, picks)
 
 
 class TopJokestersBlockTests(APITestCase):
