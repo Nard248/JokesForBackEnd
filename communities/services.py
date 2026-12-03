@@ -53,13 +53,15 @@ from communities import engine, formation, privacy
 from communities.materialize import POSITIVE_REACTIONS, TREND_DAYS
 from communities.models import Community, CommunityMembership, CommunitySignal
 from creator_insights.privacy import analytics_allowed, since_latest_opt_in
+from jokes.content_languages import reader_language_q
 from jokes.identity import public_display_name, public_handle
 from jokes.managers import human_first_rank, live_joke_q
 from jokes.models import Favorite, Joke, JokeReaction, SavedJoke, ShareEvent
 
 WINDOW_DAYS = 90
 MIN_DISPLAY = engine.MINIMUM_MEMBERS
-CACHE_KEY = 'communities:aggregate:v3'
+# v4: joke_count counts served content languages only (D-01), so drop v3 entries on deploy.
+CACHE_KEY = 'communities:aggregate:v4'
 DAILY_KEY = 'communities:daily:v2:{day}'
 VERSION_KEY = 'communities:aggregate:version'
 LOCK_KEY = 'communities:aggregate:lock'
@@ -251,7 +253,8 @@ def compute_aggregate(now=None):
 
     joke_counts = dict(
         Joke.context_tags.through.objects.filter(
-            live_joke_q('joke__'), joke__content_tier='tier_1', contexttag_id__in=list(tag_to_community),
+            live_joke_q('joke__'), reader_language_q('joke__'), joke__content_tier='tier_1',
+            contexttag_id__in=list(tag_to_community),
         ).values_list('contexttag_id').annotate(n=Count('joke_id', distinct=True))
     )
     rows = {}
