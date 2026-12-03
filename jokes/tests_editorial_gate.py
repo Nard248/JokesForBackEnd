@@ -298,6 +298,9 @@ class HumanFirstOrderingTests(GateFixture):
         self.assertEqual(response.data['id'], self.screened.pk)
 
 
+# The origin-country contract is international data: with the default English-only
+# switch (D-01) the payload blanks it, so run with every content language enabled.
+@override_settings(CONTENT_LANGUAGES='all')
 class OriginCountryContractTests(GateFixture):
     def test_origin_country_shape_and_null(self):
         client = self.client_for()

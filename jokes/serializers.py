@@ -14,6 +14,11 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound
 
+from jokes.content_languages import (
+    default_content_language,
+    international_enabled,
+    reader_language_q,
+)
 from jokes.submission_rules import FORMAT_RULES, validate_draft_lengths, validate_per_format
 
 from .identity import public_display_name, public_handle
@@ -59,6 +64,27 @@ APPEAL_WINDOW = timedelta(days=14)
 # whichever path actually catches it).
 DUPLICATE_JOKE_APPEAL_MSG = 'An appeal is already pending for this joke.'
 DUPLICATE_SUBMISSION_APPEAL_MSG = 'An appeal is already pending for this submission.'
+
+# Cultural fields blanked while fewer than two content languages are enabled
+# (English-only MVP, D-01). The keys stay in the payload so the contract does
+# not change; only their values go empty.
+CULTURAL_FIELD_BLANKS = (
+    ('cultural_note', None),
+    ('origin_country', None),
+    ('countries', []),
+    ('culture_tags', []),
+)
+
+
+def blank_cultural_fields(data):
+    """Empty the country/culture fields of a serialized joke when the
+    international switch is off. Only keys already present are touched."""
+    if international_enabled():
+        return data
+    for key, empty in CULTURAL_FIELD_BLANKS:
+        if key in data:
+            data[key] = list(empty) if isinstance(empty, list) else empty
+    return data
 
 
 # =============================================================================
@@ -460,7 +486,7 @@ class JokeSerializer(serializers.ModelSerializer):
             data['lines'] = None
             data['text'] = None
             data['cultural_note'] = None
-        return data
+        return blank_cultural_fields(data)
 
 
 class JokeListSerializer(serializers.ModelSerializer):
@@ -518,6 +544,11 @@ class JokeListSerializer(serializers.ModelSerializer):
             'share_image_url',
             'media',
         ]
+
+    def to_representation(self, obj):
+        # English-only MVP (D-01): no origin-country badge while international
+        # discovery is switched off.
+        return blank_cultural_fields(super().to_representation(obj))
 
     def get_text(self, obj):
         """Return text truncated to 100 characters."""
@@ -1096,10 +1127,14 @@ class JokeSubmissionCreateSerializer(serializers.ModelSerializer):
         if 'themes' in validated:
             validated['context_tags'] = validated.pop('themes')
         # `language` is advertised as optional but the column is NOT NULL, so
-        # omitting it used to reach the database and 500. Preserve the legacy
-        # English default on creation; partial edits keep the existing language.
+        # omitting it used to reach the database and 500. Fall back to the
+        # default content language (English unless switched off, D-01) on
+        # creation; partial edits keep the existing language.
         if not validated.get('language') and self.instance is None:
-            validated['language'] = Language.objects.filter(code='en').first()
+            validated['language'] = (
+                Language.objects.filter(code=default_content_language()).first()
+                or Language.objects.filter(code='en').first()
+            )
         return validated
 
     def validate(self, data):
@@ -1558,8 +1593,10 @@ class JokePackListSerializer(serializers.ModelSerializer):
         if request and any(discovery_selectors(request.query_params).values()):
             return obj.entries.filter(
                 joke_id__in=discovery_pool(request, default_language=False).values('pk'),
-            ).count()
-        return obj.entries.filter(live_joke_q('joke__')).count()
+            ).filter(reader_language_q('joke__')).count()
+        # Count only entries in a served content language (D-01), so a pack
+        # card never promises jokes the pack page will not show.
+        return obj.entries.filter(live_joke_q('joke__'), reader_language_q('joke__')).count()
 
     def get_user_progress(self, obj) -> dict | None:
         request = self.context.get('request')
