@@ -1265,12 +1265,18 @@ class SavedJokeViewSet(
         serializer = super().get_serializer(*args, **kwargs)
         if self.action == 'create':
             # Only a joke the viewer may be served can be saved. Anything else
-            # (tier_2 without opt-in, tier_3, held or taken down) fails exactly
-            # like a missing id, so the response does not reveal it exists.
-            serializer.fields['joke'].queryset = Joke.objects.filter(
-                content_tier__in=allowed_tiers(self.request),
-            )
+            # (tier_2 without opt-in, tier_3, held or taken down, or in a
+            # content language switched off for readers) fails exactly like a
+            # missing id, so the response does not reveal it exists.
+            serializer.fields['joke'].queryset = self._saveable_jokes()
         return serializer
+
+    def _saveable_jokes(self):
+        """Jokes this viewer may save: the same tier and language gates as the list."""
+        return Joke.objects.filter(
+            reader_language_q(),
+            content_tier__in=allowed_tiers(self.request),
+        )
 
     @extend_schema(
         request=SavedJokeCreateSerializer,
@@ -1314,7 +1320,7 @@ class SavedJokeViewSet(
                     user=request.user,
                     joke_id=joke_id,
                     collection__isnull=True,
-                    joke__in=Joke.objects.filter(content_tier__in=allowed_tiers(request)),
+                    joke__in=self._saveable_jokes(),
                 ).order_by('created_at').first()
                 if existing is not None:
                     return Response(

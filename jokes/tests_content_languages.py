@@ -209,6 +209,27 @@ class EnglishOnlyDefaultTests(ContentLanguageFixture):
         recent = self.client.get('/api/v1/users/me/recently-viewed/').json()
         self.assertNotIn(self.hy_joke.id, {r['joke']['id'] for r in recent})
 
+    def test_saving_a_switched_off_language_joke_fails_like_a_missing_id(self):
+        """A hy save would be created but hidden from the list and undeletable."""
+        self.client.force_authenticate(self.reader)
+        resp = self.client.post('/api/v1/saved-jokes/', {'joke': self.hy_joke.id}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.content)
+        missing = self.client.post('/api/v1/saved-jokes/', {'joke': 999999999}, format='json')
+        self.assertEqual(
+            resp.json()['joke'][0].replace(str(self.hy_joke.id), 'X'),
+            missing.json()['joke'][0].replace('999999999', 'X'),
+        )
+        self.assertFalse(SavedJoke.objects.filter(user=self.reader, joke=self.hy_joke).exists())
+        ok = self.client.post('/api/v1/saved-jokes/', {'joke': self.en_joke.id}, format='json')
+        self.assertEqual(ok.status_code, 201, ok.content)
+
+    def test_repeat_post_does_not_return_an_existing_switched_off_language_save(self):
+        self.client.force_authenticate(self.reader)
+        SavedJoke.objects.create(user=self.reader, joke=self.hy_joke)  # saved before the switch
+        resp = self.client.post('/api/v1/saved-jokes/', {'joke': self.hy_joke.id}, format='json')
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(SavedJoke.objects.filter(user=self.reader, joke=self.hy_joke).count(), 1)
+
     def test_share_page_and_sitemap(self):
         self.assertEqual(self.client.get(f'/jokes/{self.hy_joke.id}/share/').status_code, 404)
         self.assertEqual(self.client.get(f'/jokes/{self.en_joke.id}/share/').status_code, 200)
@@ -276,6 +297,11 @@ class AllLanguagesTests(ContentLanguageFixture):
         self.assertNotEqual(self.client.get('/api/v1/countries/').json(), [])
         self.assertEqual(self.client.get(f'/jokes/{self.hy_joke.id}/share/').status_code, 200)
         self.assertEqual(self.client.get(f'/api/v1/packs/{self.hy_pack.slug}/').status_code, 200)
+
+    def test_hy_joke_can_be_saved(self):
+        self.client.force_authenticate(self.reader)
+        resp = self.client.post('/api/v1/saved-jokes/', {'joke': self.hy_joke.id}, format='json')
+        self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_hy_submission_is_accepted(self):
         self.client.force_authenticate(self.creator)
