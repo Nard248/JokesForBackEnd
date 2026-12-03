@@ -66,6 +66,13 @@ class SavedJokesTierGateTests(APITestCase):
         self.assertNotIn(self.t2.id, self._ids(self.client.get(SEARCH_URL, {'q': 'pelican'})))
         self.assertNotIn(b'Tiergate mature', self.client.get(SAVED_URL).content)
 
+    def test_profile_saved_count_matches_the_list_for_a_tier1_viewer(self):
+        self.client.force_authenticate(self.reader)
+        listed = self.client.get(SAVED_URL).json()['count']
+        self.assertEqual(listed, 1)
+        stats = self.client.get('/api/v1/users/me/profile/').json()['stats']
+        self.assertEqual(stats['jokes_saved'], listed)
+
     def test_tier1_viewer_cannot_save_a_tier2_joke(self):
         self.client.force_authenticate(self.reader)
         SavedJoke.objects.filter(user=self.reader, joke=self.t2).delete()

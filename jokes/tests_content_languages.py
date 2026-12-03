@@ -230,6 +230,18 @@ class EnglishOnlyDefaultTests(ContentLanguageFixture):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertEqual(SavedJoke.objects.filter(user=self.reader, joke=self.hy_joke).count(), 1)
 
+    def test_profile_and_taste_profile_count_only_listed_saves(self):
+        """Profile "SAVED JOKES" must match the Library count (hidden rows excluded)."""
+        self.client.force_authenticate(self.reader)
+        SavedJoke.objects.create(user=self.reader, joke=self.en_joke)
+        SavedJoke.objects.create(user=self.reader, joke=self.hy_joke)  # saved before the switch
+        listed = self.client.get('/api/v1/saved-jokes/').json()['count']
+        self.assertEqual(listed, 1)
+        stats = self.client.get('/api/v1/users/me/profile/').json()['stats']
+        self.assertEqual(stats['jokes_saved'], listed)
+        taste = self.client.get('/api/v1/users/me/taste-profile/', {'period': 'all'}).json()
+        self.assertEqual(taste['jokes_saved'], listed)
+
     def test_share_page_and_sitemap(self):
         self.assertEqual(self.client.get(f'/jokes/{self.hy_joke.id}/share/').status_code, 404)
         self.assertEqual(self.client.get(f'/jokes/{self.en_joke.id}/share/').status_code, 200)

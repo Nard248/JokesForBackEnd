@@ -1180,6 +1180,20 @@ class CollectionViewSet(viewsets.ModelViewSet):
         return Response({'results': results})
 
 
+def visible_saved_jokes(request):
+    """The caller's saves that the Saved list shows: live, in an enabled content
+    language and within the viewer's tiers. Profile and taste-profile "saved"
+    counts use this too, so every screen reports the same number."""
+    return SavedJoke.objects.filter(
+        live_joke_q('joke__'),
+        reader_language_q('joke__'),
+        user=request.user,
+        # A save outlives the viewer's tier (show_mature switched off, a
+        # tier_2 row saved before the gate): never serialize it back.
+        joke__content_tier__in=allowed_tiers(request),
+    )
+
+
 class SavedJokeViewSet(
     mixins.CreateModelMixin,
     mixins.DestroyModelMixin,
@@ -1207,14 +1221,7 @@ class SavedJokeViewSet(
         quarantine-rework the JokeMedia links (and quarantine-path URLs)
         still exist — so the filter must be explicit here.
         """
-        qs = SavedJoke.objects.filter(
-            live_joke_q('joke__'),
-            reader_language_q('joke__'),
-            user=self.request.user,
-            # A save outlives the viewer's tier (show_mature switched off, a
-            # tier_2 row saved before the gate): never serialize it back.
-            joke__content_tier__in=allowed_tiers(self.request),
-        ).select_related(
+        qs = visible_saved_jokes(self.request).select_related(
             'joke', 'joke__format', 'joke__age_rating', 'joke__language', 'joke__source',
             'joke__origin_country', 'collection'
         ).prefetch_related(
@@ -2394,7 +2401,7 @@ class UserProfileView(APIView):
 
         # Compute stats
         stats = {
-            'jokes_saved': SavedJoke.objects.filter(user=user).count(),
+            'jokes_saved': visible_saved_jokes(request).count(),
             'jokes_shared': ShareEvent.objects.filter(user=user).count(),
             'collections': Collection.objects.filter(user=user).count(),
             'days_active': (timezone.now().date() - user.date_joined.date()).days,
@@ -4209,7 +4216,7 @@ class TasteProfileView(APIView):
             since = timezone.now().date() - timedelta(days=29)
 
         view_qs = JokeView.objects.filter(live_joke_q('joke__'), user=request.user)
-        save_qs = SavedJoke.objects.filter(live_joke_q('joke__'), user=request.user)
+        save_qs = visible_saved_jokes(request)
         if since:
             view_qs = view_qs.filter(viewed_date__gte=since)
             save_qs = save_qs.filter(created_at__date__gte=since)
