@@ -402,7 +402,7 @@ class RejectSubmissionsForm(forms.Form):
 @admin.register(JokeSubmission)
 class JokeSubmissionAdmin(admin.ModelAdmin):
     form = JokeSubmissionAdminForm
-    list_display = ['user', 'text_preview', 'media_preview', 'safesearch_flags',
+    list_display = ['submitter', 'content_cell', 'media_preview', 'safesearch_flags',
                     'format', 'language', 'age_rating', 'status', 'updated_at']
     list_select_related = ['user', 'format', 'language', 'age_rating']
     list_filter = ['status', 'format', 'age_rating']
@@ -411,6 +411,18 @@ class JokeSubmissionAdmin(admin.ModelAdmin):
     readonly_fields = ['created_at', 'updated_at']
     raw_id_fields = ['published_joke']
     actions = ['approve_and_publish', 'reject_selected']
+
+    # An e-mail address, or a pasted URL / key mash in a joke, has no break
+    # opportunity, so each column sized itself to its longest unbroken string
+    # (User ~300px, Content up to ~870px) and pushed the table past the 1440px
+    # changelist. `overflow-wrap: anywhere` lets those columns shrink and wrap.
+    @admin.display(description='User', ordering='user__email')
+    def submitter(self, obj):
+        return format_html('<span style="overflow-wrap:anywhere">{}</span>', obj.user)
+
+    @admin.display(description='Content')
+    def content_cell(self, obj):
+        return format_html('<span style="overflow-wrap:anywhere">{}</span>', self.text_preview(obj))
 
     def text_preview(self, obj):
         text = obj.text or obj.setup or (obj.lines[0] if obj.lines else '')

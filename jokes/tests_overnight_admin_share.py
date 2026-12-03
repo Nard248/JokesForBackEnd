@@ -205,6 +205,27 @@ class SubmissionListColumnsTests(TestCase):
         self.assertIn('language', JokeSubmissionAdmin.list_display)
         self.assertIn('age_rating', JokeSubmissionAdmin.list_display)
 
+    def test_user_column_can_wrap_a_long_email(self):
+        # WP-27 r1b: the bare `user` column could not shrink below the longest
+        # e-mail and overflowed the changelist at 1440px.
+        self.assertIn('submitter', JokeSubmissionAdmin.list_display)
+        self.assertNotIn('user', JokeSubmissionAdmin.list_display)
+        author = User.objects.create_user(
+            username='a-very-long-address@overnight.invalid',
+            email='a-very-long-address@overnight.invalid', password='x',
+        )
+        sub = _submission(author, text='hi')
+        admin_obj = JokeSubmissionAdmin(JokeSubmission, None)
+        cell = admin_obj.submitter(sub)
+        self.assertIn('overflow-wrap:anywhere', cell)
+        self.assertIn(str(author), cell)
+        # Content wraps too: a 120-character unbroken preview no longer widens it.
+        self.assertIn('content_cell', JokeSubmissionAdmin.list_display)
+        long_word = _submission(author, text='k' * 200)
+        content = admin_obj.content_cell(long_word)
+        self.assertIn('overflow-wrap:anywhere', content)
+        self.assertIn('k' * 120 + '...', content)
+
     def test_preview_is_120_characters(self):
         author = User.objects.create_user(
             username='d@example.com', email='d@example.com', password='x',
