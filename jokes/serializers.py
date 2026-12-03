@@ -14,7 +14,7 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound
 
-from jokes.submission_rules import FORMAT_RULES, validate_per_format
+from jokes.submission_rules import FORMAT_RULES, validate_draft_lengths, validate_per_format
 
 from .identity import public_display_name, public_handle
 from .managers import live_joke_q
@@ -1160,6 +1160,12 @@ class JokeSubmissionCreateSerializer(serializers.ModelSerializer):
         # enforced later, at submit (JokeDraftSubmitView), and on normal CREATE.
         if not self.context.get('skip_format_validation'):
             errors = validate_per_format(fmt.slug, attrs)
+            if errors:
+                raise serializers.ValidationError(errors)
+        else:
+            # Autosave: only the incoming fields are capped, so an older draft
+            # that is already over a cap can still save its other fields.
+            errors = validate_draft_lengths({f: data[f] for f in ('text', 'setup', 'punchline') if f in data})
             if errors:
                 raise serializers.ValidationError(errors)
 
