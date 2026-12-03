@@ -258,6 +258,13 @@ class SharePageOgImageFallbackTests(TestCase):
         self.assertTrue(_meta(html, property_='og:image').endswith(f'joke-{joke.pk}.png'))
         self.assertNotIn('og-default.png', html)
 
+    def test_developer_note_is_not_printed_into_the_page(self):
+        # A multi-line {# #} is not a Django comment: the template note was
+        # rendered as literal text in the share page body.
+        html = self.client.get(f'/jokes/{self._joke().pk}/share/').content.decode()
+        self.assertNotIn('Teaser only', html)
+        self.assertNotIn('{#', html)
+
     def test_mature_redirect_shell_stays_content_free(self):
         joke = self._joke(tier='tier_2')
         resp = self.client.get(f'/jokes/{joke.pk}/share/')  # anonymous
