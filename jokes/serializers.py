@@ -795,7 +795,10 @@ class SavedJokeCreateSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = SavedJoke
-        fields = ['joke', 'collection', 'note']
+        # `id` (read-only) lets a client unsave right after saving without
+        # waiting for a list refetch (WP-03 regression: a second tap was dropped).
+        fields = ['id', 'joke', 'collection', 'note']
+        read_only_fields = ['id']
 
     def validate_collection(self, value):
         """Validate collection belongs to the current user."""

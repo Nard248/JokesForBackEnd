@@ -155,6 +155,15 @@ class SavedJokeFilterTests(APITestCase):
         ids = self._joke_ids(joke='abc')
         self.assertCountEqual(ids, [self.target.pk, self.unrelated.pk])
 
+    def test_create_returns_the_saved_row_id(self):
+        # The card unsaves with this id straight after a save; without it a
+        # quick second tap was silently dropped until the list refetched.
+        resp = self.client.post(SAVED_URL, {'joke': self.unsaved.pk}, format='json')
+        self.assertEqual(resp.status_code, 201, resp.content)
+        row = SavedJoke.objects.get(user=self.user, joke=self.unsaved)
+        self.assertEqual(resp.json()['id'], row.pk)
+        self.assertEqual(resp.json()['joke'], self.unsaved.pk)
+
 
 class DailyHistoryFutureDateTests(APITestCase):
     """UXR-016: tomorrow/ stores tomorrow's pick; history must not list it."""
