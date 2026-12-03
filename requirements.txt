@@ -1,7 +1,7 @@
 cairosvg==2.9.1
 asgiref==3.11.0
 attrs==26.1.0
-certifi==2026.1.4
+certifi==2026.10.18
 cffi==2.1.1
 charset-normalizer==3.5.2
 cryptography==50.0.2
@@ -20,13 +20,13 @@ django-cors-headers==4.9.0
 django-pgtrigger==4.17.0
 django-storages[google]==1.14.6
 django-timezone-field==7.2.1
-djangorestframework==3.17.2
+djangorestframework==3.18.2
 djangorestframework_simplejwt==5.5.1
 drf-spectacular==0.29.0
 freezegun==1.5.5
 google-cloud-storage==3.12.0
 google-cloud-vision==3.16.0
-Pillow==12.3.0
+Pillow==13.0.0
 gunicorn==23.0.0
 idna==3.18
 inflection==0.5.1
