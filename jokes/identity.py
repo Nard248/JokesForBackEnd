@@ -16,6 +16,8 @@ RESERVED_HANDLES = frozenset({
     'admin', 'administrator', 'support', 'help', 'moderator', 'mod', 'staff',
     'root', 'system', 'api', 'team', 'security', 'official', 'jokesfor',
     'jokesfor_official', 'me', 'settings', 'null', 'undefined',
+    # The AUA competition launch partner: nobody may pose as its organiser.
+    'aua', 'aua_official',
 })
 RESERVED_HANDLE_PREFIX = 'jokesfor'
 
@@ -73,7 +75,13 @@ def normalize_handle(value):
 def is_reserved_handle(value):
     """True for a staff/platform handle (see RESERVED_HANDLES). Case-insensitive."""
     v = (value or '').lower()
-    return v in RESERVED_HANDLES or v.startswith(RESERVED_HANDLE_PREFIX)
+    # Underscores do not make a brand variant distinct: 'jokes_for' and
+    # 'jokes_for_team' read as the platform just like 'jokesfor' (SWARM-014).
+    return (
+        v in RESERVED_HANDLES
+        or v.startswith(RESERVED_HANDLE_PREFIX)
+        or v.replace('_', '').startswith(RESERVED_HANDLE_PREFIX)
+    )
 
 
 def is_valid_handle(value):

@@ -83,6 +83,10 @@ class IdentityHelperTests(TestCase):
             self.assertTrue(is_reserved_handle(reserved), reserved)
             self.assertFalse(is_valid_handle(reserved), reserved)
         self.assertTrue(is_reserved_handle('Admin'))
+        # Brand variants with underscores and the launch partner (SWARM-014, QA-018).
+        for reserved in ('jokes_for', 'jokes_for_team', 'joke_sfor', 'aua', 'AUA', 'aua_official'):
+            self.assertTrue(is_reserved_handle(reserved), reserved)
+            self.assertFalse(is_valid_handle(reserved.lower()), reserved)
         # Merely containing a reserved word is fine.
         for ordinary in ('admiral', 'supporter_jane', 'my_jokesfor', 'helpful_hank'):
             self.assertFalse(is_reserved_handle(ordinary), ordinary)
