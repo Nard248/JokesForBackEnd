@@ -10,6 +10,7 @@ from datetime import timedelta
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound
@@ -19,6 +20,7 @@ from jokes.content_languages import (
     international_enabled,
     reader_language_q,
 )
+from jokes.provenance import is_ai_generated
 from jokes.submission_rules import FORMAT_RULES, validate_draft_lengths, validate_per_format
 
 from .identity import public_display_name, public_handle
@@ -311,6 +313,10 @@ class JokeSerializer(serializers.ModelSerializer):
     # so the paywall strip in to_representation leaves it alone.
     creator = serializers.SerializerMethodField()
 
+    # Derived AI-authorship label (D-18): ai_screened, or the "AI Generated"
+    # source. Additive; clients fall back to editorial_status when absent.
+    ai_generated = serializers.SerializerMethodField()
+
     # The paywall nulls all three of these in `to_representation` whenever a
     # joke's payoff is withheld. Without these declarations the schema inherits
     # the model's non-nullable types and advertises a contract the API breaks on
@@ -341,6 +347,7 @@ class JokeSerializer(serializers.ModelSerializer):
             'themes',       # alias of context_tags
             'categories',   # alias of tones
             'culture_tags', 'countries', 'origin_country', 'cultural_note', 'editorial_status',
+            'ai_generated',
             'share_image_url',
             'is_locked',
             'creator',
@@ -381,6 +388,10 @@ class JokeSerializer(serializers.ModelSerializer):
 
     def get_is_locked(self, obj) -> bool:
         return self._is_locked(obj)
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_ai_generated(self, obj):
+        return is_ai_generated(obj)
 
     def get_media(self, obj) -> list[dict]:
         """Media attachments in position order. LOCKED jokes get dimensions
@@ -505,7 +516,7 @@ class JokeListSerializer(serializers.ModelSerializer):
     age_rating = serializers.SlugRelatedField(slug_field='slug', read_only=True)
 
     # Card badges, same shapes as JokeSerializer: content language, where the
-    # joke comes from, and whether it is AI-authored (ai_screened).
+    # joke comes from, and whether it is AI-authored (ai_generated).
     language = LanguageSerializer(read_only=True)
     origin_country = OriginCountrySerializer(read_only=True, allow_null=True)
 
@@ -529,6 +540,9 @@ class JokeListSerializer(serializers.ModelSerializer):
     # Media attachments (Wave 1). Dims-only ALWAYS — see get_media().
     media = serializers.SerializerMethodField()
 
+    # Derived AI-authorship label (D-18), same rule as JokeSerializer.
+    ai_generated = serializers.SerializerMethodField()
+
     class Meta:
         model = Joke
         fields = [
@@ -541,6 +555,7 @@ class JokeListSerializer(serializers.ModelSerializer):
             'language',
             'origin_country',
             'editorial_status',
+            'ai_generated',
             'share_image_url',
             'media',
         ]
@@ -549,6 +564,10 @@ class JokeListSerializer(serializers.ModelSerializer):
         # English-only MVP (D-01): no origin-country badge while international
         # discovery is switched off.
         return blank_cultural_fields(super().to_representation(obj))
+
+    @extend_schema_field(OpenApiTypes.BOOL)
+    def get_ai_generated(self, obj):
+        return is_ai_generated(obj)
 
     def get_text(self, obj):
         """Return text truncated to 100 characters."""
