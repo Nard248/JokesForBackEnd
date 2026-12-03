@@ -140,6 +140,17 @@ class AllSeededCriteriaResolveTests(APITestCase):
         kinds = set(Achievement.objects.values_list('criteria_type', flat=True))
         self.assertGreaterEqual(len(kinds), 5, f'seed only covers {kinds}')
 
+    def test_seeded_save_badges_name_the_saved_destination_not_a_library(self):
+        # D-05: the reader destination is "Saved"; "Library" names the Studio tab.
+        from django.core.management import call_command
+        call_command('seed_achievements', verbosity=0)
+        descriptions = list(
+            Achievement.objects.filter(criteria_type='save_count').values_list('description', flat=True)
+        )
+        self.assertTrue(descriptions)
+        for text in descriptions:
+            self.assertNotIn('library', text.lower())
+
     def test_endpoint_evaluates_every_seeded_criteria_type_without_error(self):
         from django.core.management import call_command
         call_command('seed_achievements', verbosity=0)
