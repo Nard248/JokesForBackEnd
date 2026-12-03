@@ -1,7 +1,9 @@
+import logging
 from collections import Counter
 from datetime import timedelta
 
 from django import forms
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
 from django.db import transaction
@@ -52,6 +54,8 @@ from .models import (
 )
 from .publication import blank_share_cards, visibility_changed
 from .serving import TIER_1, TIER_2, content_tier_for_age_rating
+
+logger = logging.getLogger(__name__)
 
 # 36h/48h SLA clock values (spec verbatim) — shared by AppealAdmin's
 # hours_open red flag and the "overdue" list filter.
@@ -611,6 +615,43 @@ class UserAchievementAdmin(admin.ModelAdmin):
     readonly_fields = ['unlocked_at']
 
 
+TAKEDOWN_EXCERPT_MAX = 80
+
+
+def _takedown_excerpt(joke):
+    """At most 80 code points of the joke's setup (or text), on one line."""
+    raw = ' '.join((joke.setup or joke.text or '').split())
+    if len(raw) <= TAKEDOWN_EXCERPT_MAX:
+        return raw
+    return raw[:TAKEDOWN_EXCERPT_MAX - 1].rstrip() + '\u2026'
+
+
+def _send_takedown_email(joke, reason_code, appeal_deadline_at):
+    """Email the author the takedown's statement of reasons (D-21).
+
+    Fails open: a failure never undoes the takedown; it is logged as
+    `moderation_notice_email_failed`. Authors without a verified email
+    (inactive == unverified in this app) are skipped.
+    """
+    author = joke.creator
+    if author is None or not author.email or not author.is_active:
+        return
+    try:
+        from notifications.service import send_email
+        send_email(
+            author.email, 'moderation_notice',
+            {
+                'excerpt': _takedown_excerpt(joke),
+                'reason': dict(ContentReport.REASON_CHOICES).get(reason_code, reason_code),
+                'appeal_deadline': appeal_deadline_at,
+                'appeal_url': settings.FRONTEND_URL.rstrip('/') + '/notifications',
+            },
+            user=author,
+        )
+    except Exception:
+        logger.warning('moderation_notice_email_failed', extra={'joke_id': joke.pk})
+
+
 @admin.register(ContentReport)
 class ContentReportAdmin(admin.ModelAdmin):
     list_display = ['reporter', 'joke_preview', 'reason', 'status', 'joke_removed', 'created_at']
@@ -692,10 +733,13 @@ class ContentReportAdmin(admin.ModelAdmin):
                 + ' — the old card may still be served; retry the takedown for this joke.',
                 level='WARNING',
             )
-        appeal_deadline = (now + timedelta(days=14)).isoformat()
+        appeal_deadline_at = now + timedelta(days=14)
+        appeal_deadline = appeal_deadline_at.isoformat()
+        top_reasons = {}
         for jk in to_remove:
             reasons = reasons_by_joke.get(jk.pk)
             top_reason = Counter(reasons).most_common(1)[0][0] if reasons else 'other'
+            top_reasons[jk.pk] = top_reason
             notify(
                 jk.creator, 'joke_removed', joke=jk,
                 reason=top_reason, appeal_deadline=appeal_deadline,
@@ -753,6 +797,12 @@ class ContentReportAdmin(admin.ModelAdmin):
         for jid in joke_ids:
             record_audit(request, 'content_takedown', outcome='success', actor=request.user,
                          target_type='joke', target_id=str(jid))
+        # DSA statement of reasons by email (D-21): the removal, notice,
+        # quarantine, audit and report resolution above are already done, so
+        # the email is strictly additive and fails open. One email per joke
+        # actually removed by this action, however many reports it had.
+        for jk in to_remove:
+            _send_takedown_email(jk, top_reasons[jk.pk], appeal_deadline_at)
         self.message_user(request, f'Removed {removed} joke(s) and resolved their reports.')
 
     @admin.action(description='Dismiss selected reports (no action on joke)')
